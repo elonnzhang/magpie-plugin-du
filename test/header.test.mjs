@@ -1,0 +1,89 @@
+import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { issuedAt, parseHeader, parseToken, sanitizeHeader } from "../lib/header.mjs"
+
+// du-magpie's TestComateHeaderDecoding fixture
+const header =
+  '{"agentId":"test-agent","branch":"feature","commitId":"abc123","os":"darwin","repo":"private","source":"ducx","username":"test-user","x-source-auth-signature":"example","x-source-auth-timestamp":"2026-09-24T08:22Z","x-source-auth-version":"v2"}'
+const want = {
+  agentId: "test-agent",
+  branch: "",
+  commitId: "",
+  os: "darwin",
+  repo: "",
+  source: "ducx",
+  username: "test-user",
+  "x-source-auth-signature": "example",
+  "x-source-auth-timestamp": "2026-09-24T08:22Z",
+  "x-source-auth-version": "v2",
+}
+const escaped = header.replaceAll('"', '\\"')
+
+describe("parseHeader", () => {
+  const outputs = {
+    plain: "[DEBUG] COMATE_CUSTOM_HEADER: " + header,
+    ducx: "[DEBUG] COMATE_CUSTOM_HEADER: " + escaped,
+    ducc: "ANTHROPIC_CUSTOM_HEADERS: comate_custom_header:" + escaped,
+    quoted: "COMATE_CUSTOM_HEADER = " + JSON.stringify("comate_custom_header:" + header),
+    double: "COMATE_CUSTOM_HEADER: '" + escaped.replaceAll("\\", "\\\\") + "', ",
+    latest: 'COMATE_CUSTOM_HEADER: {"source":"old"}\nCOMATE_CUSTOM_HEADER: ' + header + "\nCOMATE_CUSTOM_HEADER: invalid",
+    crlf: "[DEBUG] COMATE_CUSTOM_HEADER: " + escaped + "\r\nOK\r\n",
+  }
+  for (const [name, output] of Object.entries(outputs)) {
+    test(name, () => {
+      expect(JSON.parse(parseHeader(output))).toEqual(want)
+    })
+  }
+
+  test("refuses what isn't an object of strings", () => {
+    for (const bad of ["null", "{}", "[]", '{"a":1}', '{"a":null}', '{"a":{"b":"c"}}', "not-json"]) {
+      expect(parseHeader("COMATE_CUSTOM_HEADER: " + bad)).toBeNull()
+    }
+    expect(parseHeader("")).toBeNull()
+  })
+
+  // ducc 2.1.258's real output, its token, user, agent and signature masked
+  test("ducc's own output", () => {
+    const output = readFileSync(new URL("./fixtures/ducc-debug.txt", import.meta.url), "utf8")
+    const got = JSON.parse(parseHeader(output))
+    expect(got.source).toBe("ducc")
+    expect(got.sourceVersion).toBe("2.1.258")
+    expect(got.username).toBe("test-user")
+    expect(got["x-source-auth-timestamp"]).toBe("2026-10-11T00:36Z")
+    expect(Object.keys(got)).toEqual(Object.keys(got).sort())
+    expect(parseToken(output)).toBe("test-token-" + "0".repeat(37))
+  })
+})
+
+describe("sanitizeHeader", () => {
+  // du-magpie's TestComateHeaderKeepsUnknownFields
+  test("keeps fields it doesn't know, under their own names", () => {
+    const got = sanitizeHeader('{"source":"ducx","Repo":"private","branch":"feature","x-new-field":"keep"}')
+    const fields = JSON.parse(got)
+    expect(fields["x-new-field"]).toBe("keep")
+    expect(fields.source).toBe("ducx")
+    expect(fields.repo).toBe("")
+    expect(fields.branch).toBe("")
+    expect(fields.commitId).toBe("")
+    expect("Repo" in fields).toBe(false)
+    expect(sanitizeHeader(got)).toBe(got)
+  })
+})
+
+describe("parseToken", () => {
+  test("either client's line, the last one", () => {
+    expect(parseToken("[DEBUG] ONEAPI_AUTH_TOKEN: ducx-token")).toBe("ducx-token")
+    expect(parseToken("[DEBUG] Setting DUCC_AUTH_TOKEN environment variable to ducc-token\r")).toBe("ducc-token")
+    expect(parseToken("ONEAPI_AUTH_TOKEN: old\nONEAPI_AUTH_TOKEN: new\nnothing")).toBe("new")
+    expect(parseToken("no token here")).toBeNull()
+  })
+})
+
+describe("issuedAt", () => {
+  test("the header's timestamp, to the minute, in UTC", () => {
+    expect(issuedAt(header)).toBe(Date.UTC(2026, 8, 24, 8, 22))
+    expect(issuedAt('{"x-source-auth-timestamp":"2026-10-11T00:57:30Z"}')).toBe(Date.UTC(2026, 9, 11, 0, 57, 30))
+    expect(issuedAt('{"source":"ducc"}')).toBe(0)
+    expect(issuedAt("not-json")).toBe(0)
+  })
+})

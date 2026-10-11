@@ -1,0 +1,25 @@
+{
+  "name": "magpie-plugin-ducc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Baidu OneAPI (oneapi-comate) for magpie: the token and comate_custom_header from ducc or ducx, renewed before the header's 7 days run out",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "lib",
+    "icon.svg",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie-plugin",
+    "opencode-plugin"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "license": "UNLICENSED"
+}

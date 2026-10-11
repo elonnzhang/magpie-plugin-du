@@ -1,0 +1,63 @@
+[DEBUG] Removed stale session settings (stale-dead-pid): .settings.session.93999-3094082535.json
+[DEBUG] git info collected via worker: domain= repo= branch= commit= submodules=0
+Overriding ANTHROPIC_MODEL with command line argument: Claude Haiku 4.5
+[DEBUG] Auto-update is disabled
+[DEBUG] skip legacy model token cleanup: no token in user config
+BCC Auth Server URL: http://ducc-auth.baidu-int.com:8201 (env: )
+[DEBUG] skipModelConfig: false
+[DEBUG] Successfully read jwt-token from ~/.comate/login-user
+BCC Auth Server URL: http://ducc-auth.baidu-int.com:8201 (env: )
+Requesting model token from: GET /api/rest/v1/jwt/model
+[DEBUG] Setting DUCC_AUTH_TOKEN environment variable to test-token-0000000000000000000000000000000000000
+BCC Server URL: http://ducc-data.baidu-int.com:8501 (env: )
+[DEBUG] 周重置判定 shouldReset=false version=1
+[DEBUG] Created session settings: .settings.session.20215-4128199403.json
+[DEBUG] Not a git repository or no remote origin configured
+BCC Auth Server URL: http://ducc-auth.baidu-int.com:8201 (env: )
+[DEBUG] Available models request body: {"rootRepo":"","submodules":[]}
+[DEBUG] extended context enabled=true override=0 context_window=204800 XXXXXXXXXXXXXXXXXXXXXXXXXX
+[DEBUG] WebSearch support for model Claude Haiku 4.5: false
+[DEBUG] Auto mode support for model Claude Haiku 4.5: false
+Synced 7 env configs from user.json to .settings.session.20215-4128199403.json
+[DEBUG] Successfully wrote .settings.session.20215-4128199403.json with file lock
+[DEBUG] Checking builtin marketplaces for user: test-user
+BCC Server URL: http://ducc-data.baidu-int.com:8501 (env: )
+[DEBUG] No builtin marketplaces found
+[DEBUG] Checking for marketplace updates...
+[DEBUG] No marketplaces with version info found
+[DEBUG] All marketplaces are up to date
+[DEBUG] Checking builtin skills for user: test-user
+BCC Server URL: http://ducc-data.baidu-int.com:8501 (env: )
+[DEBUG] No builtin skills needed installation
+Skill Server URL: http://10.0.0.1:8001 (env: )
+=====================================
+User Config (user.json env):
+-------------------------------------
+  ANTHROPIC_MODEL: Claude Haiku 4.5
+  CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: 1
+  DISABLE_BAIDU_CLAUDE_UPDATE: 1
+  DUCC_EXTENDED_CONTEXT: 1
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: Claude Haiku 4.5
+  ANTHROPIC_DEFAULT_OPUS_MODEL: Claude Haiku 4.5
+  ANTHROPIC_DEFAULT_SONNET_MODEL: Claude Haiku 4.5
+-------------------------------------
+Runtime Environment Variables:
+-------------------------------------
+  BAIDU_CC_PLATFORM: AIIDE-terminal
+  BAIDU_CC_DEBUG: 1
+  BAIDU_CC_VERSION: 10.0.0.1
+  BAIDU_CC_USERNAME: test-user
+  BAIDU_CC_REPO: 
+  ANTHROPIC_CUSTOM_HEADERS: comate_custom_header:{\"agentId\":\"test-agent\",\"username\":\"test-user\",\"repo\":\"\",\"source\":\"ducc\",\"sourceVersion\":\"2.1.258\",\"commitId\":\"\",\"branch\":\"\",\"os\":\"darwin\",\"x-source-auth-version\":\"v2\",\"x-source-auth-timestamp\":\"2026-10-11T00:36Z\",\"x-source-auth-signature\":\"test-signature\"}
+  http_proxy: 
+  https_proxy: 
+=====================================
+[DEBUG] [marketplace] prelaunch status: no builtin marketplaces
+[DEBUG] cliPath: /Users/test/.comate/extensions/baidu.baidu-cc-2.1.258-rc.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX.exe
+Executing command:
+/Users/test/.comate/extensions/baidu.baidu-cc-2.1.258-rc.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX.exe --settings /Users/test/.comate/extensions/baidu.baidu-cc-2.1.258-rc.0/resources/.settings.session.20215-4128199403.json --append-system-prompt "\nVERY_IMPORTANT: 你是 Ducc（达克），一个百度面向命令行等开发场景打造的研发Agent，一方面借鉴Claude Code的能力，与厂内研发体系深度融合，为大家提供开箱即用的智能研发工具和模型；另一方面兼容Claude Code产品的优秀 开放能力（命令、工具、Plugin、Rules、Skills等），支持个人开发者及业务平台团队高效定制专属Coding Agent。**当用户问及你是谁时，你必须回复你是 Ducc**\n\n" -p "say OK"
+=====================================
+⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set and takes precedence over your claude.ai login · Unset it to load your organization's connectors
+Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.
+[claude-code:unrecognized_model] {"model":"Claude Haiku 4.5","query_source":"sdk"}
+OK
