@@ -1,0 +1,88 @@
+import { describe, expect, test } from "bun:test"
+import { EFFORTS, INPUTS, MODELS, configModel, specOf } from "../lib/models.mjs"
+
+const squash = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
+
+// what the gateway's /v1/models gave on 2026-10-11
+const GATEWAY = [
+  "Claude Haiku 4.5", "Claude Sonnet 4.6", "Claude Sonnet 5", "Claude Sonnet 5.5", "DeepSeek-V4-Flash", "DeepSeek-V4-Flash-Vision-Exp",
+  "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash", "Gemini 3.7 Flash", "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "gpt-5.5", "gpt-5.6-luna",
+  "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "Grok-4.5", "Grok-4.6", "Grok-4.7", "Kimi K2.6",
+  "Kimi-K2.7-Code", "MiniMax-M3", "Opus 4.8", "Opus 5", "Opus 5.5",
+]
+
+describe("specOf", () => {
+  test("finds a model whatever its spelling: case, spaces, hyphens", () => {
+    const k = specOf("Kimi K2.6")
+    expect(k).toMatchObject({ id: "Kimi K2.6", name: "Kimi K2.6", context: 262_144, output: 262_144, input: ["text", "image", "video"] })
+    expect(specOf("kimi-k2.6")).toEqual({ ...k, id: "kimi-k2.6" })
+    expect(specOf("KIMI_K2.6")).toEqual({ ...k, id: "KIMI_K2.6" })
+  })
+
+  test("keeps the efforts models.dev lists for a model, none for one that only switches thinking on or off", () => {
+    expect(specOf("GLM-5.3")).toMatchObject({ context: 1_000_000, output: 131_072, efforts: ["low", "high", "max"], input: ["text"] })
+    expect(specOf("DeepSeek-V4.1-Flash").efforts).toEqual(["low", "high", "max"])
+    expect(specOf("gpt-5.6-sol").efforts).toEqual(["none", "low", "medium", "high", "xhigh", "max"])
+    expect(specOf("Kimi K2.6").efforts).toEqual([])
+    expect(specOf("Claude Haiku 4.5").efforts).toEqual([])
+  })
+
+  test("Opus shows as a Claude model, found by the gateway's id", () => {
+    expect(specOf("Opus 5.5")).toMatchObject({ id: "Opus 5.5", name: "Claude Opus 5.5" })
+    expect(specOf("opus-4.8").name).toBe("Claude Opus 4.8")
+    expect(configModel("Opus 5").name).toBe("Claude Opus 5")
+    expect(MODELS.filter(([id]) => /^opus/i.test(id)).map(([, name]) => name)).toEqual(["Claude Opus 5.5", "Claude Opus 5", "Claude Opus 4.8"])
+  })
+
+  test("a model the table doesn't know gets the plain defaults, named by its id", () => {
+    expect(specOf("Brand-New 1")).toEqual({ id: "Brand-New 1", name: "Brand-New 1", context: 200_000, output: 32_000, efforts: [], input: ["text"] })
+  })
+})
+
+describe("configModel", () => {
+  test("the limits, tool use, inputs and one variant per effort", () => {
+    expect(configModel("GLM-5.3")).toEqual({
+      name: "GLM-5.3",
+      limit: { context: 1_000_000, output: 131_072 },
+      tool_call: true,
+      reasoning: true,
+      modalities: { input: ["text"] },
+      variants: { low: {}, high: {}, max: {} },
+    })
+  })
+
+  test("no variants for a model without efforts; every input it reads", () => {
+    expect(configModel("Kimi K2.6")).not.toHaveProperty("variants")
+    expect(configModel("Opus 5.5").modalities.input).toEqual(["text", "image", "pdf"])
+    expect(configModel("Gemini 3.7 Flash").modalities.input).toEqual(["text", "image", "video", "audio", "pdf"])
+  })
+
+  test("a model the table doesn't know is 200K in and 32K out", () => {
+    expect(configModel("Brand-New 1").limit).toEqual({ context: 200_000, output: 32_000 })
+  })
+})
+
+describe("the table", () => {
+  test("is the gateway's list, no more and no fewer", () => {
+    expect(MODELS.map(([id]) => id).sort()).toEqual([...GATEWAY].sort())
+  })
+
+  test("is grouped by maker: Claude, GPT, Gemini, Grok, DeepSeek, GLM, Kimi, MiniMax", () => {
+    const maker = (id) => (/^(opus|claude)/i.test(id) ? "Claude" : /^gpt/i.test(id) ? "GPT" : id.split(/[-\s]/)[0])
+    const order = MODELS.map(([id]) => maker(id)).filter((m, i, all) => m !== all[i - 1])
+    expect(order).toEqual(["Claude", "GPT", "Gemini", "Grok", "DeepSeek", "GLM", "Kimi", "MiniMax"])
+  })
+
+  test("each model once, with limits, known efforts, and text among its known inputs", () => {
+    const keys = MODELS.map(([id]) => squash(id))
+    expect(new Set(keys).size).toBe(keys.length)
+    for (const [id, name, context, efforts = [], input = ["text"], output] of MODELS) {
+      expect(name, id).toBeString()
+      expect(Number.isInteger(context) && context > 0, id).toBe(true)
+      expect(Number.isInteger(output) && output > 0 && output <= context, id).toBe(true)
+      for (const e of efforts) expect(EFFORTS, id).toContain(e)
+      expect(input, id).toContain("text")
+      for (const i of input) expect(INPUTS, id).toContain(i)
+    }
+  })
+})

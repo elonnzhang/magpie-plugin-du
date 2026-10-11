@@ -1,0 +1,141 @@
+{
+    "data": [
+        {
+            "source": "zulu",
+            "name": "Zulu",
+            "display_order": 10,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "ducc",
+            "name": "Ducc",
+            "display_order": 20,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "dodo",
+            "name": "Dodo",
+            "display_order": 30,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "dodo-brain",
+            "name": "dodo-brain",
+            "display_order": 40,
+            "is_official_agent": false,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "openclaw-official",
+            "name": "如流Openclaw",
+            "display_order": 50,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "iCode",
+            "name": "iCode",
+            "display_order": 60,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "ducx",
+            "name": "Ducx",
+            "display_order": 70,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "int-cursor",
+            "name": "Cursor",
+            "display_order": 80,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "dush",
+            "name": "Dush",
+            "display_order": 90,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "dumate",
+            "name": "dumate",
+            "display_order": 100,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "duoc",
+            "name": "duoc",
+            "display_order": 100,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "dupi",
+            "name": "dupi",
+            "display_order": 100,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "ai-worker",
+            "name": "数字员工",
+            "display_order": 110,
+            "is_official_agent": true,
+            "icon_version": 1788492446,
+            "icon_name": ""
+        },
+        {
+            "source": "mali-agent",
+            "name": "码力随心搭",
+            "display_order": 120,
+            "is_official_agent": true,
+            "icon_version": 1788437541,
+            "icon_name": ""
+        },
+        {
+            "source": "ai-search",
+            "name": "企业AI搜索",
+            "display_order": 130,
+            "is_official_agent": true,
+            "icon_version": 1788489822,
+            "icon_name": ""
+        },
+        {
+            "source": "ai-chat-box",
+            "name": "模型体验台",
+            "display_order": 140,
+            "is_official_agent": true,
+            "icon_version": 1788489837,
+            "icon_name": ""
+        },
+        {
+            "source": "hermes",
+            "name": "芝士工坊",
+            "display_order": 150,
+            "is_official_agent": true,
+            "icon_version": 1788438057,
+            "icon_name": ""
+        }
+    ],
+    "success": true
+}
