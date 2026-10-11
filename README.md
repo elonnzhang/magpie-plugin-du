@@ -11,8 +11,23 @@
 
 ## 使用
 
+从 GitHub 安装（Bun 拉取 git 源，无依赖、无需构建）：
+
+```sh
+magpie plugin add github:elonnzhang/magpie-plugin-ducc
+# 固定到某个分支/标签/提交：加 #ref
+magpie plugin add github:elonnzhang/magpie-plugin-ducc#main
+```
+
+或从本地目录安装：
+
 ```sh
 magpie plugin add /path/to/magpie-plugin-ducc
+```
+
+装好后登录：
+
+```sh
 magpie plugin login baidu-oneapi   # 在选项里选计费源，或「额度查询」
 ```
 
