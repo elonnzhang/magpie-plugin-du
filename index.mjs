@@ -10,6 +10,7 @@ import { fieldOf } from "./lib/header.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
 import { captureCookies, dayRange, fetchQuota, fetchUsageStats, gatewayBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
+import { CLIENT_UA } from "./lib/user-agent.mjs"
 
 // provider is the plugin's name, the one magpie uses to find it in its
 const PROVIDER = "baidu-oneapi"
@@ -121,10 +122,12 @@ function via(auth, s) {
   return s === auth.active ? cred : { ...cred, header: withSource(cred.header, auth.active) }
 }
 
-// credentials are what a request carries: the token as both key headers and
-// the comate_custom_header the client signed.
+// credentials are what a request carries: the token as both key headers, the
+// comate_custom_header the client signed, and the client's own User-Agent —
+// never magpie's (the gateway sets magpie/<version>) nor Bun's (what a fetch
+// without one gets).
 function credentials(cur) {
-  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header }
+  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": CLIENT_UA }
 }
 
 // upgraded is an account saved before there were several sources (a top-level

@@ -8,7 +8,7 @@ import { captureCookies, dayRange, fetchQuota, fetchUsageStats, quotaLeft, shape
 const seen = []
 let answer = () => Response.json({ data: {} })
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
-  seen.push({ path: new URL(req.url).pathname, search: new URL(req.url).search, cookie: req.headers.get("cookie") })
+  seen.push({ path: new URL(req.url).pathname, search: new URL(req.url).search, cookie: req.headers.get("cookie"), ua: req.headers.get("user-agent") })
   return answer(req)
 } })
 afterAll(() => server.stop(true))
@@ -50,6 +50,8 @@ describe("fetchQuota", () => {
     const data = await fetchQuota([{ name: "session", value: "s" }], { username: "u", env: env() })
     expect(data).toMatchObject({ username: "u", monthly_quota_limit: 9000 })
     expect(seen[0].path).toBe("/api/mine/quota_info")
+    // the panel is asked as ducc would ask it, not as the plugin
+    expect(seen[0].ua).toBe("claude-cli/2.1.258 (external, sdk-cli)")
   })
 
   test("follows a redirect, carrying on, to the quota", async () => {

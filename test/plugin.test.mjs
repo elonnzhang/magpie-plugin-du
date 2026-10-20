@@ -466,7 +466,9 @@ describe("requests", () => {
     expect(o.apiKey).toBe("token-1")
     const res = await o.fetch(`${o.baseURL}/messages`, {
       method: "POST",
-      headers: new Headers({ "anthropic-version": "2023-06-01", authorization: "Bearer magpie", "content-type": "application/json" }),
+      // what magpie's gateway sends: its own User-Agent, and the Bun default
+      // behind it. Both are replaced by ducc's.
+      headers: new Headers({ "anthropic-version": "2023-06-01", authorization: "Bearer magpie", "content-type": "application/json", "user-agent": "magpie/0.1.1290" }),
       body: '{"model":"Opus 5.5"}',
     })
     expect(res.status).toBe(200)
@@ -477,9 +479,18 @@ describe("requests", () => {
       authorization: "Bearer token-1",
       comate_custom_header: p.stored.auth.header,
       "anthropic-version": "2023-06-01",
+      "user-agent": "claude-cli/2.1.258 (external, sdk-cli)",
     })
   })
   const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
+
+  test("carry ducc's User-Agent when the gateway sets none, never Bun's", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.258 (external, sdk-cli)")
+  })
 
   test("a header past its 7 days is renewed before it is sent, and kept", async () => {
     const p = await plugin()
@@ -638,6 +649,9 @@ describe("models", () => {
     expect(got["GLM-9"]).toMatchObject({ id: "GLM-9", name: "GLM 9", api: { id: "GLM-9", npm: "@ai-sdk/anthropic" } })
     expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/models" })
     expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
+    // the hook's own fetch, not the gateway's: it has no User-Agent from
+    // magpie, so Bun's would go out — ducc's goes instead
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.258 (external, sdk-cli)")
   })
 
   test("the table's context, efforts and inputs, for the config models and for ones the gateway adds", async () => {
