@@ -3,12 +3,14 @@ import { EFFORTS, INPUTS, MODELS, configModel, specOf } from "../lib/models.mjs"
 
 const squash = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
 
-// what the gateway's /v1/models gave on 2026-10-11
+// what the gateway's /v1/models gave on 2026-10-11, and the models it has added since
 const GATEWAY = [
   "Claude Haiku 4.5", "Claude Sonnet 4.6", "Claude Sonnet 5", "Claude Sonnet 5.5", "DeepSeek-V4-Flash", "DeepSeek-V4-Flash-Vision-Exp",
   "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash", "Gemini 3.7 Flash", "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "gpt-5.5", "gpt-5.6-luna",
   "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "Grok-4.5", "Grok-4.6", "Grok-4.7", "Kimi K2.6",
   "Kimi-K2.7-Code", "MiniMax-M3", "Opus 4.8", "Opus 5", "Opus 5.5",
+  // 2026-11-18
+  "Claude Haiku 5.5", "Fable 5.2 尝鲜", "gpt-6.2-astra", "gpt-6.2-sol",
 ]
 
 describe("specOf", () => {
@@ -36,6 +38,15 @@ describe("specOf", () => {
 
   test("a model the table doesn't know gets the plain defaults, named by its id", () => {
     expect(specOf("Brand-New 1")).toEqual({ id: "Brand-New 1", name: "Brand-New 1", context: 200_000, output: 32_000, efforts: [], input: ["text"] })
+  })
+
+  test("Fable 5.2 and gpt-6.2 have the limits, efforts and inputs their makers list, found by the gateway's id", () => {
+    const efforts = ["low", "medium", "high", "xhigh", "max"]
+    const input = ["text", "image", "pdf"]
+    expect(specOf("Fable 5.2 尝鲜")).toMatchObject({ id: "Fable 5.2 尝鲜", name: "Claude Fable 5.2 尝鲜", context: 1_000_000, output: 128_000, efforts, input })
+    expect(specOf("fable-5.2").name).toBe("Claude Fable 5.2 尝鲜")
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) expect(specOf(id)).toMatchObject({ name: id, context: 1_050_000, output: 128_000, efforts, input })
+    expect(configModel("gpt-6.2-sol").variants).toEqual({ low: {}, medium: {}, high: {}, xhigh: {}, max: {} })
   })
 })
 
@@ -68,7 +79,7 @@ describe("the table", () => {
   })
 
   test("is grouped by maker: Claude, GPT, Gemini, Grok, DeepSeek, GLM, Kimi, MiniMax", () => {
-    const maker = (id) => (/^(opus|claude)/i.test(id) ? "Claude" : /^gpt/i.test(id) ? "GPT" : id.split(/[-\s]/)[0])
+    const maker = (id) => (/^(opus|claude|fable)/i.test(id) ? "Claude" : /^gpt/i.test(id) ? "GPT" : id.split(/[-\s]/)[0])
     const order = MODELS.map(([id]) => maker(id)).filter((m, i, all) => m !== all[i - 1])
     expect(order).toEqual(["Claude", "GPT", "Gemini", "Grok", "DeepSeek", "GLM", "Kimi", "MiniMax"])
   })

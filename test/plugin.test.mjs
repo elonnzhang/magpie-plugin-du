@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { MODELS } from "../lib/models.mjs"
 import { dayRange } from "../lib/quota.mjs"
 
 const DAY = 24 * 3600e3
@@ -874,7 +875,7 @@ describe("models", () => {
     const configured = cfg.provider["baidu-oneapi"].models
     expect(configured["GLM-5.3"]).toMatchObject({ limit: { context: 1_000_000, output: 131_072 }, variants: { low: {}, high: {}, max: {} } })
     expect(configured["Opus 5.5"].modalities.input).toContain("image")
-    expect(Object.keys(configured)).toHaveLength(28)
+    expect(Object.keys(configured)).toHaveLength(MODELS.length)
 
     await signIn(p)
     answer = () => Response.json({ data: [{ id: "kimi-k2.6" }, { id: "Brand-New 1" }] })

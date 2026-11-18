@@ -73,6 +73,22 @@
             "icon_name": ""
         },
         {
+            "source": "biubiu",
+            "name": "数字人",
+            "display_order": 100,
+            "is_official_agent": true,
+            "icon_version": 0,
+            "icon_name": ""
+        },
+        {
+            "source": "bunny",
+            "name": "个人助理",
+            "display_order": 100,
+            "is_official_agent": true,
+            "icon_version": 1792046724,
+            "icon_name": "rocket"
+        },
+        {
             "source": "dumate",
             "name": "dumate",
             "display_order": 100,
