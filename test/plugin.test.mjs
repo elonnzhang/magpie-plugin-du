@@ -479,7 +479,7 @@ describe("requests", () => {
       authorization: "Bearer token-1",
       comate_custom_header: p.stored.auth.header,
       "anthropic-version": "2023-06-01",
-      "user-agent": "claude-cli/2.1.258 (external, sdk-cli)",
+      "user-agent": "claude-cli/2.1.293 (external, sdk-cli)",
     })
   })
   const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
@@ -489,7 +489,17 @@ describe("requests", () => {
     await signIn(p)
     const o = await p.hooks.auth.loader(p.getAuth)
     expect((await post(o)).status).toBe(200)
-    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.258 (external, sdk-cli)")
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.293 (external, sdk-cli)")
+  })
+
+  test("carry claude-cli/<sourceVersion> of the header they are signed with", async () => {
+    const p = await plugin()
+    await signIn(p)
+    p.stored.auth.sources.ducc.header = JSON.stringify({ ...JSON.parse(p.stored.auth.sources.ducc.header), sourceVersion: "2.1.300" })
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect(o.headers["user-agent"]).toBe("claude-cli/2.1.300 (external, sdk-cli)")
+    expect((await post(o)).status).toBe(200)
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.300 (external, sdk-cli)")
   })
 
   test("a header past its 7 days is renewed before it is sent, and kept", async () => {
@@ -651,7 +661,7 @@ describe("models", () => {
     expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
     // the hook's own fetch, not the gateway's: it has no User-Agent from
     // magpie, so Bun's would go out — ducc's goes instead
-    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.258 (external, sdk-cli)")
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.293 (external, sdk-cli)")
   })
 
   test("the table's context, efforts and inputs, for the config models and for ones the gateway adds", async () => {

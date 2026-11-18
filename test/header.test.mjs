@@ -87,3 +87,12 @@ describe("issuedAt", () => {
     expect(issuedAt("not-json")).toBe(0)
   })
 })
+
+describe("clientUA", () => {
+  test("is claude-cli/<sourceVersion> of the header it goes with, else the fallback", async () => {
+    const { CLIENT_UA, clientUA } = await import("../lib/user-agent.mjs")
+    expect(clientUA(JSON.stringify({ source: "ducc", sourceVersion: "2.1.293" }))).toBe("claude-cli/2.1.293 (external, sdk-cli)")
+    expect(clientUA(JSON.stringify({ sourceVersion: "2.1.300.1" }))).toBe("claude-cli/2.1.300.1 (external, sdk-cli)")
+    for (const header of [JSON.stringify({ source: "ducx" }), JSON.stringify({ sourceVersion: "latest; rm -rf" }), JSON.stringify({ sourceVersion: 2 }), "not json", undefined]) expect(clientUA(header)).toBe(CLIENT_UA)
+  })
+})

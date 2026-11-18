@@ -51,7 +51,7 @@ describe("fetchQuota", () => {
     expect(data).toMatchObject({ username: "u", monthly_quota_limit: 9000 })
     expect(seen[0].path).toBe("/api/mine/quota_info")
     // the panel is asked as ducc would ask it, not as the plugin
-    expect(seen[0].ua).toBe("claude-cli/2.1.258 (external, sdk-cli)")
+    expect(seen[0].ua).toBe("claude-cli/2.1.293 (external, sdk-cli)")
   })
 
   test("follows a redirect, carrying on, to the quota", async () => {

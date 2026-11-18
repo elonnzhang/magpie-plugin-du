@@ -78,9 +78,11 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 
 - 请求带 `x-api-key`、同一个 token 的 `Authorization: Bearer` 和 `comate_custom_header`，
   模型列表请求也一样。
-- 所有请求的 `User-Agent` 都是 ducc 自己的 `claude-cli/2.1.258 (external, sdk-cli)`
-  （`lib/user-agent.mjs` 的 `CLIENT_UA`）：网关加上的 `magpie/<版本>` 和 Bun 默认的
-  `Bun/<版本>` 都换掉，模型列表和额度面板的请求也一样。ducc 升级时同步改这个常量。
+- 所有请求的 `User-Agent` 都是 ducc 自己的 `claude-cli/<sourceVersion> (external, sdk-cli)`：
+  版本取自这个请求带的签名 header 里的 `sourceVersion`（现在 ducc 的是 2.1.293），所以两者
+  总是一致，ducc 升级后不用改代码。header 里没有版本（ducx 的 header、额度面板的请求）时用
+  `lib/user-agent.mjs` 的 `CLIENT_UA`。网关加上的 `magpie/<版本>` 和 Bun 默认的 `Bun/<版本>`
+  都会换掉，模型列表请求也一样。
 - 当前计费源的 header 过期时先重签。重签不了就改用另一个客户端仍有效的 header（按那个
   客户端计费）；都不行就不发送，直接返回 401 并带 `X-Magpie-Sign-In: expired`，magpie
   会把账号标成需要重新登录。
