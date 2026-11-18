@@ -11,6 +11,8 @@
   "files": [
     "index.mjs",
     "lib",
+    "scripts/du-generate-auth",
+    ".env.example",
     "icon.svg",
     "README.md"
   ],

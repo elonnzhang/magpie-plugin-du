@@ -1,0 +1,169 @@
+#!/bin/bash
+# 直连 BCC 授权接口生成 OneAPI 凭证，不依赖 ducc / ducx / dush CLI.
+# 用法: du-generate-auth <token|header|json> [ducc|ducx|dush]，来源缺省为 ducc。
+# 流程（C 端个人登录）：
+#   1. 读 ~/.comate/login-user/<用户> 里的 Bearer-<JWT> 当 accessToken
+#   2. GET  {auth}/api/rest/v1/jwt/model?accessToken=..&agent=.. → modelToken
+#   3. POST {auth}/api/rest/v1/source-auth/<agent>/generate（x-api-key 带 modelToken）→ 签名
+#   4. 本地拼 comate_custom_header（agentId/username/repo/commitId/branch/os + x-source-auth-*）
+# 每次调用现算（两次 HTTP，约 0.2s），不落盘。依赖 curl + jq。
+# 测试环境：BAIDU_CC_SERVER_ENV=test；多账号：BAIDU_CC_USERNAME=<用户>。
+# 服务端返回 426 时用 DU_VERSION=<客户端版本> 覆盖上报版本。
+# 鉴权服务地址和 client token 不写在脚本里，放在 .env（模板见 .env.example）：
+#   AUTH_PROD / CLIENT_TOKEN_PROD、AUTH_TEST / CLIENT_TOKEN_TEST、LOGIN_DIR（缺省 ~/.comate/login-user）。
+# .env 在脚本上一级目录，DU_ENV_FILE=<文件> 可指定别处。只按 KEY=VALUE 读上面这几个变量，不执行
+# 文件内容；环境里已经设了的变量优先于 .env。
+set -euo pipefail
+umask 077
+
+trim() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+ENV_FILE="${DU_ENV_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.env}"
+if [ -f "$ENV_FILE" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in *=*) ;; *) continue ;; esac
+    key="$(trim "${line%%=*}")"
+    key="${key#export }"
+    case "$key" in
+      AUTH_PROD | AUTH_TEST | CLIENT_TOKEN_PROD | CLIENT_TOKEN_TEST | LOGIN_DIR) ;;
+      *) continue ;;
+    esac
+    [ -z "${!key:-}" ] || continue
+    value="$(trim "${line#*=}")"
+    case "$value" in
+      \"*\") value="${value#\"}" && value="${value%\"}" ;;
+      \'*\') value="${value#\'}" && value="${value%\'}" ;;
+    esac
+    printf -v "$key" '%s' "${value//\$HOME/$HOME}"
+  done <"$ENV_FILE"
+fi
+LOGIN_DIR="${LOGIN_DIR:-$HOME/.comate/login-user}"
+
+usage() {
+  echo "usage: du-generate-auth <token|header|json> [ducc|ducx|dush]" >&2
+  exit 2
+}
+
+die() {
+  echo "du-generate-auth: $*" >&2
+  exit 1
+}
+
+[ $# -ge 1 ] || usage
+agent="${2:-ducc}"
+# version 既是 jwt/model 的 query 参数，也是 header 的 sourceVersion
+case "$agent" in
+  ducc) agent_version="${DU_VERSION:-2.1.76}" ;;
+  ducx) agent_version="${DU_VERSION:-10.168.0.1}" ;;
+  dush) agent_version="${DU_VERSION:-0.1.1-rc.3}" ;;
+  *) usage ;;
+esac
+
+command -v curl >/dev/null 2>&1 || die "curl not found"
+command -v jq >/dev/null 2>&1 || die "jq not found"
+
+if [ "${BAIDU_CC_SERVER_ENV:-}" = test ]; then
+  AUTH="${AUTH_TEST:-}"
+  CLIENT_TOKEN="${CLIENT_TOKEN_TEST:-}"
+  names="AUTH_TEST and CLIENT_TOKEN_TEST"
+else
+  AUTH="${AUTH_PROD:-}"
+  CLIENT_TOKEN="${CLIENT_TOKEN_PROD:-}"
+  names="AUTH_PROD and CLIENT_TOKEN_PROD"
+fi
+{ [ -n "$AUTH" ] && [ -n "$CLIENT_TOKEN" ]; } || die "$names not set; put them in $ENV_FILE (template: .env.example)"
+
+# 登录态：单账号直接用，多账号要求显式指定
+login_user="${BAIDU_CC_USERNAME:-}"
+if [ -z "$login_user" ]; then
+  candidates="$(ls -1 "$LOGIN_DIR" 2>/dev/null || true)"
+  case "$candidates" in
+    '') die "no login token under $LOGIN_DIR" ;;
+    *"
+"*) die "multiple accounts in $LOGIN_DIR ($(printf '%s' "$candidates" | tr '\n' ' '))，用 BAIDU_CC_USERNAME 指定" ;;
+    *) login_user="$candidates" ;;
+  esac
+fi
+[ -f "$LOGIN_DIR/$login_user" ] || die "no login token at $LOGIN_DIR/$login_user"
+jwt="$(tr -d '\n' <"$LOGIN_DIR/$login_user")"
+[ -n "$jwt" ] || die "login token is empty in $LOGIN_DIR/$login_user"
+
+# 换 modelToken
+resp="$(curl -sS --max-time 20 -G "$AUTH/api/rest/v1/jwt/model" \
+  -H "x-auth-client-token: $CLIENT_TOKEN" \
+  --data-urlencode "accessToken=$jwt" \
+  --data-urlencode "version=$agent_version" \
+  --data-urlencode "agent=$agent" \
+  --data-urlencode "authTokenType=jwt_token")" || die "auth server unreachable: $AUTH"
+read -r code username model_token < <(printf '%s' "$resp" |
+  jq -r '[.code // 0, .userName // .username // "", .modelToken // ""] | @tsv')
+[ "$code" = 200 ] || die "jwt/model returned $(jq -c '{code, message, requestId}' <<<"$resp")$( [ "$code" = 426 ] && echo "（客户端版本过低，试 DU_VERSION=<新版本>）")"
+[ -n "$model_token" ] || die "jwt/model returned empty modelToken"
+[ -n "$username" ] || die "jwt/model returned empty username"
+
+# 换签名（服务端签发，客户端不参与计算）
+resp="$(curl -sS --max-time 20 -X POST "$AUTH/api/rest/v1/source-auth/$agent/generate" \
+  -H "x-auth-client-token: $CLIENT_TOKEN" \
+  -H "x-api-key: $model_token")" || die "auth server unreachable: $AUTH"
+read -r sig_version timestamp signature session_key < <(printf '%s' "$resp" |
+  jq -r '[.data."x-source-auth-version" // .data.version // "", .data.timestamp // "", .data.signature // "", .data.sessionKey // ""] | @tsv')
+[ -n "$signature" ] || die "source-auth returned $(jq -c '{code, message, requestId}' <<<"$resp")"
+
+# git 信息（只填 repo/commitId/branch，与 ducc/ducx/dush 一致）
+repo=""
+commit_id=""
+branch=""
+if repo_url="$(git config --get remote.origin.url 2>/dev/null)" && [ -n "$repo_url" ]; then
+  repo_path="$repo_url"
+  case "$repo_url" in
+    *://*) repo_path="${repo_url#*://}" && repo_path="${repo_path#*/}" ;;
+    *@*:*) repo_path="${repo_url#*:}" ;;
+    *:*) repo_path="${repo_url#*:}" ;;
+  esac
+  repo="${repo_path%.git}"
+fi
+branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+[ "$branch" = HEAD ] && branch=""
+commit_id="$(git rev-parse HEAD 2>/dev/null || true)"
+
+header="$(jq -cn \
+  --arg agent "$agent" \
+  --arg username "$username" \
+  --arg repo "$repo" \
+  --arg version "$agent_version" \
+  --arg commit "$commit_id" \
+  --arg branch "$branch" \
+  --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" \
+  --arg sig_version "$sig_version" \
+  --arg timestamp "$timestamp" \
+  --arg signature "$signature" \
+  '{
+    agentId: ($agent + ":user:" + $username),
+    username: $username,
+    repo: $repo,
+    source: $agent,
+    sourceVersion: $version,
+    commitId: $commit,
+    branch: $branch,
+    os: $os,
+    "x-source-auth-version": $sig_version,
+    "x-source-auth-timestamp": $timestamp,
+    "x-source-auth-signature": $signature
+  }')"
+
+case "${1:-}" in
+  token)  printf '%s\n' "$model_token" ;;
+  header) printf '%s\n' "$header" ;;
+  json)
+    jq -cn --arg username "$username" --arg modelToken "$model_token" \
+      --arg header "$header" --arg sessionKey "$session_key" \
+      '{username: $username, modelToken: $modelToken, header: $header, sessionKey: $sessionKey}'
+    ;;
+  *) usage ;;
+esac

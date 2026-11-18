@@ -95,4 +95,23 @@ describe("clientUA", () => {
     expect(clientUA(JSON.stringify({ sourceVersion: "2.1.300.1" }))).toBe("claude-cli/2.1.300.1 (external, sdk-cli)")
     for (const header of [JSON.stringify({ source: "ducx" }), JSON.stringify({ sourceVersion: "latest; rm -rf" }), JSON.stringify({ sourceVersion: 2 }), "not json", undefined]) expect(clientUA(header)).toBe(CLIENT_UA)
   })
+
+  test("is the client's own for the agents du-generate-auth signs: ducx's codex, dush's Anthropic SDK, ducc's as before", async () => {
+    const { CLIENT_UA, clientUA } = await import("../lib/user-agent.mjs")
+    const codex = (v) => `codex_exec/${v} (CentOS 7.0.0; x86_64), originator: codex_exec`
+    expect(clientUA(JSON.stringify({ source: "ducx", sourceVersion: "10.168.0.1" }), "ducx")).toBe(codex("0.168.0"))
+    expect(clientUA(JSON.stringify({ sourceVersion: "10.170.2" }), "ducx")).toBe(codex("0.170.2"))
+    // no version it can read: the one of the sample, not a guess from the header
+    for (const header of [JSON.stringify({ source: "ducx" }), JSON.stringify({ sourceVersion: "latest; rm -rf" }), "not json", undefined]) expect(clientUA(header, "ducx")).toBe(codex("0.168.0"))
+    // its system follows the header's os: darwin is the fixed macOS, linux or none the CentOS one
+    const mac = (v) => `codex_exec/${v} (Mac OS 15.3.1; aarch64), originator: codex_exec`
+    expect(clientUA(JSON.stringify({ sourceVersion: "10.168.0.1", os: "darwin" }), "ducx")).toBe(mac("0.168.0"))
+    expect(clientUA(JSON.stringify({ os: "macos" }), "ducx")).toBe(mac("0.168.0"))
+    expect(clientUA(JSON.stringify({ sourceVersion: "10.168.0.1", os: "linux" }), "ducx")).toBe(codex("0.168.0"))
+    expect(clientUA(JSON.stringify({ os: "windows" }), "ducx")).toBe(codex("0.168.0"))
+    // whatever the header says (billed as another source, its version ducc's)
+    expect(clientUA(JSON.stringify({ source: "hermes", sourceVersion: "2.1.293" }), "dush")).toBe("Anthropic/JS 0.91.1")
+    expect(clientUA(JSON.stringify({ source: "ducc", sourceVersion: "2.1.76" }), "ducc")).toBe("claude-cli/2.1.76 (external, sdk-cli)")
+    expect(clientUA(undefined, "ducc")).toBe(CLIENT_UA)
+  })
 })

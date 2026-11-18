@@ -49,6 +49,36 @@ exit 1
   return path
 }
 
+// a fake du-generate-auth: for the agent it is asked for, it prints what the
+// real one does — the token and a header with that agent as its source, at
+// the version the real script reports for it
+const GENERATED_VERSION = { ducc: "2.1.76", ducx: "10.168.0.1", dush: "0.1.1-rc.3" }
+const generated = (agent, { token = `gen-${agent}`, ts = minute(Date.now() - 3600e3), os = "linux" } = {}) =>
+  set(
+    `gen-${agent}.json`,
+    JSON.stringify({
+      username: "u",
+      modelToken: token,
+      sessionKey: "k",
+      header: JSON.stringify({ agentId: `${agent}:user:u`, username: "u", source: agent, sourceVersion: GENERATED_VERSION[agent], os, repo: "r", "x-source-auth-timestamp": ts, "x-source-auth-signature": `sig-${agent}-${ts}` }),
+    }),
+  )
+function fakeGenerate() {
+  const path = join(dir, "du-generate-auth")
+  writeFileSync(
+    path,
+    `#!/bin/bash
+d="${dir}"
+echo "gen $2" >> "$d/runs"
+[ -e "$d/fail-gen" ] && { echo 'du-generate-auth: jwt/model returned {"code":401}' >&2; exit 1; }
+cat "$d/gen-$2.json"
+`,
+  )
+  for (const a of ["ducc", "ducx", "dush"]) generated(a)
+  return path
+}
+const generatedRuns = () => (existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").split("\n").filter((l) => l.startsWith("gen ")) : [])
+
 // the gateway: what each request carried, answered as the test says
 const seen = []
 let answer = () => Response.json({ ok: true })
@@ -75,10 +105,12 @@ async function plugin() {
 const env = {}
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneapi-plugin-test-"))
-  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
+  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
   process.env.MAGPIE_DUCC_PATH = fakeDucc()
   // only ducc is faked; point ducx at nothing so sign-in doesn't run a real one
   process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx")
+  // likewise du-generate-auth: the real one would ask the auth server
+  process.env.MAGPIE_GENERATE_AUTH_PATH = join(dir, "no-generate")
   process.env.MAGPIE_ONEAPI_BASE = `http://127.0.0.1:${server.port}/v1`
   // no browser in tests: capture fails fast, so a sign-in gets no quota cookies
   process.env.MAGPIE_ONEAPI_BROWSER = join(dir, "no-browser")
@@ -593,6 +625,28 @@ describe("requests with two clients", () => {
     expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
   })
 
+  test("claude-cli is only ducc's: ducx's own header, billed as itself or another source, goes out with codex's User-Agent", async () => {
+    const p = await both() // active ducc
+    const claude = "claude-cli/2.1.293 (external, sdk-cli)"
+    const codex = "codex_exec/0.168.0 (CentOS 7.0.0; x86_64), originator: codex_exec"
+    const agent = async () => {
+      const o = await p.hooks.auth.loader(p.getAuth)
+      seen.length = 0
+      await post(o)
+      expect(seen[0].headers["user-agent"]).toBe(o.headers["user-agent"])
+      return o.headers["user-agent"]
+    }
+    expect(await agent()).toBe(claude)
+    p.stored.auth.active = "ducx"
+    expect(await agent()).toBe(codex)
+    const { ducc, ducx } = p.stored.auth.sources
+    p.stored.auth.active = "hermes"
+    p.stored.auth.sources = { ducx }
+    expect(await agent()).toBe(codex)
+    p.stored.auth.sources = { ducc }
+    expect(await agent()).toBe(claude)
+  })
+
   test("never resends the header the gateway just turned away", async () => {
     const p = await both()
     answer = () => Response.json({ error: "no" }, { status: 401 })
@@ -602,6 +656,155 @@ describe("requests with two clients", () => {
     expect((await post(o)).status).toBe(401)
     // ducc's header, then ducx's kept one; neither is sent twice
     expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-1", "token-x"])
+  })
+})
+
+describe("generate-* sources (du-generate-auth)", () => {
+  const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
+  const useScript = () => (process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate())
+
+  test("each source signs its own header as the agent it is named for, without running a client", async () => {
+    useScript()
+    const p = await plugin()
+    const issued = Date.parse(minute(Date.now() - 3600e3))
+    const r = await signIn(p, "generate-ducx")
+    expect(r).toMatchObject({ type: "success", accountId: "u", active: "generate-ducx", access: "gen-ducx" })
+    expect(Object.keys(r.sources)).toEqual(["generate-ducx"])
+    expect(r.sources["generate-ducx"].expires).toBe(issued + 7 * DAY)
+    expect(JSON.parse(r.header)).toMatchObject({ source: "ducx", repo: "" }) // billed as ducx, not "generate-ducx"
+    expect((await signIn(p, "generate-dush")).header).toContain('"source":"dush"')
+    expect((await signIn(p, "generate-ducc")).header).toContain('"source":"ducc"')
+    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["gen ducx", "gen dush", "gen ducc"])
+  })
+
+  test("is added beside the clients, which still sign as they did", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p) // ducc, by running it
+    await p.hooks.auth.loader(p.getAuth)
+    const r = await signIn(p, "generate-ducx")
+    expect(Object.keys(r.sources).sort()).toEqual(["ducc", "generate-ducx"])
+    expect(r.sources.ducc.access).toBe("token-1")
+    expect(r).toMatchObject({ active: "generate-ducx", access: "gen-ducx" })
+    expect(generatedRuns()).toEqual(["gen ducx"])
+  })
+
+  test("a billed-as source reuses its header with the source overwritten, and runs nothing more", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p, "generate-dush")
+    await p.hooks.auth.loader(p.getAuth)
+    const r = await signIn(p, "hermes")
+    expect(r).toMatchObject({ active: "hermes", access: "gen-dush" })
+    expect(JSON.parse(r.header).source).toBe("hermes")
+    expect(Object.keys(r.sources)).toEqual(["generate-dush"])
+    expect(runs()).toBe(1)
+  })
+
+  test("a request carries the generated token and header", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p, "generate-dush")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(seen[0].headers["x-api-key"]).toBe("gen-dush")
+    expect(JSON.parse(seen[0].headers.comate_custom_header)).toMatchObject({ source: "dush", username: "u" })
+  })
+
+  test("a failed run says why, and signing in as another source never falls back to it", async () => {
+    useScript()
+    const p = await plugin()
+    set("fail-gen", "")
+    expect(await signIn(p, "generate-ducc")).toMatchObject({ type: "failed", error: "generate-ducc: jwt/model returned {\"code\":401}" })
+    // ducc and ducx can't sign either; hermes still isn't signed through the script
+    set("fail", "")
+    rmSync(join(dir, "fail-gen"))
+    expect(await signIn(p, "hermes")).toMatchObject({ type: "failed", error: expect.stringContaining("did not return COMATE_CUSTOM_HEADER") })
+    expect(generatedRuns()).toHaveLength(1) // only the first, asked for
+  })
+
+  test("auth.refresh signs it anew, one no newer being a failure", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p, "generate-ducc")
+    const was = structuredClone(p.stored.auth)
+    generated("ducc", { token: "gen-2", ts: minute(Date.now()) })
+    const got = await p.hooks.auth.refresh(structuredClone(was))
+    expect(got).toMatchObject({ active: "generate-ducc", access: "gen-2" })
+    expect(got.sources["generate-ducc"].expires).toBe(Date.parse(minute(Date.now())) + 7 * DAY)
+    await expect(p.hooks.auth.refresh({ ...was, ...got })).rejects.toThrow("no newer")
+  })
+
+  test("when its header can't be renewed, another source's still-good header bills as the agent it names, not as 'generate-ducx'", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p) // ducc
+    await p.hooks.auth.loader(p.getAuth)
+    await signIn(p, "generate-ducx")
+    p.stored.auth.sources["generate-ducx"].expires = Date.now() - 1000
+    set("fail-gen", "")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.293 (external, sdk-cli)") // the header that signed it, ducc's, sets the User-Agent
+  })
+
+  const UA = {
+    "generate-ducc": "claude-cli/2.1.76 (external, sdk-cli)",
+    "generate-ducx": "codex_exec/0.168.0 (CentOS 7.0.0; x86_64), originator: codex_exec",
+    "generate-dush": "Anthropic/JS 0.91.1",
+  }
+
+  test("each agent goes out with the User-Agent its client sends: ducc's claude-cli, ducx's codex, dush's Anthropic SDK", async () => {
+    useScript()
+    const p = await plugin()
+    for (const [source, ua] of Object.entries(UA)) {
+      const r = await signIn(p, source)
+      expect(r.sources[source]).not.toHaveProperty("agent") // worked out when used, not kept
+      const o = await p.hooks.auth.loader(p.getAuth)
+      expect(o.headers["user-agent"]).toBe(ua)
+      seen.length = 0
+      expect((await post(o)).status).toBe(200)
+      expect(seen[0].headers["user-agent"]).toBe(ua)
+    }
+  })
+
+  test("ducx's system follows the os of the machine that signed: linux is CentOS, darwin the fixed Mac OS", async () => {
+    useScript()
+    generated("ducx", { os: "darwin" })
+    const p = await plugin()
+    await signIn(p, "generate-ducx")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect(o.headers["user-agent"]).toBe("codex_exec/0.168.0 (Mac OS 15.3.1; aarch64), originator: codex_exec")
+  })
+
+  test("a billed-as source and the model list keep the User-Agent of the header that signed", async () => {
+    useScript()
+    const p = await plugin()
+    await signIn(p, "generate-ducx")
+    await p.hooks.auth.loader(p.getAuth)
+    const r = await signIn(p, "hermes")
+    expect(JSON.parse(r.header).source).toBe("hermes")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect(o.headers["user-agent"]).toBe(UA["generate-ducx"])
+    seen.length = 0
+    await post(o)
+    expect(seen[0].headers["user-agent"]).toBe(UA["generate-ducx"])
+    seen.length = 0
+    answer = () => Response.json({ data: [] })
+    await p.hooks.provider.models({ models: {} }, { auth: p.stored.auth })
+    expect(seen[0]).toMatchObject({ path: "/v1/models" })
+    expect(seen[0].headers["user-agent"]).toBe(UA["generate-ducx"])
+  })
+
+  test("the sign-in offers them, after the clients", async () => {
+    const p = await plugin()
+    const [m] = p.hooks.auth.methods
+    const values = m.prompts[0].options.map((o) => o.value)
+    expect(values.slice(0, 6)).toEqual(["ducc", "ducx", "dush", "generate-ducc", "generate-ducx", "generate-dush"])
+    expect(values.at(-1)).toBe("__quota__")
   })
 })
 

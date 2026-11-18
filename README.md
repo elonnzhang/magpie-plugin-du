@@ -2,11 +2,14 @@
 
 把 Baidu OneAPI（oneapi-comate）作为 magpie 的插件 provider（`baidu-oneapi`）。
 每个请求都带上 ducc 或 ducx 签发的 API token 和 `comate_custom_header`，网关按
-这个 header 计费。header 有效期 7 天，插件从第 6 天起让客户端重新签发。
+这个 header 计费。header 有效期 7 天，插件从第 6 天起让客户端重新签发。也可以不装客户端，
+选 `generate-ducc`、`generate-ducx`、`generate-dush`，由 `scripts/du-generate-auth` 直接向鉴权服务取。
 
 这是 PoC：内部用，`package.json` 是 `private`，不要发布到 npm（里面有内网域名）。
 
-参考：[magpie 插件写法](https://github.com/magpie-community/plugins/blob/main/README.md#writing-a-package)、
+参考：
+
+[magpie 插件写法](https://github.com/magpie-community/plugins/blob/main/README.md#writing-a-package)、
 [magpie 插件文档](https://usemagpie.ai/docs/zh/plugins)。
 
 ## 使用
@@ -31,20 +34,26 @@ magpie plugin add /path/to/magpie-plugin-ducc
 magpie plugin login baidu-oneapi   # 在选项里选计费源，或「额度查询」
 ```
 
-登录前要先在 ducc 或 ducx 里登录过，并且客户端本身能用。模型写作
-`baidu-oneapi/<model>`，例如 `baidu-oneapi/Opus 5.5`。
+登录前要先在 ducc 或 ducx 里登录过，并且客户端本身能用
+
+（选 `generate-*` 不需要客户端，只要 `~/.comate/login-user` 下有登录态，机器上有 `bash`、`curl` 和 `jq`，插件目录里有 `.env`：
+`cp .env.example .env`，填上鉴权服务的地址和 client token）。模型写作`baidu-oneapi/<model>`，例如 `baidu-oneapi/Opus 5.5`。
 
 登录方式只有一个「Baidu OneAPI」，选项有两类：
 
-- 计费源：`ducc`、`ducx`、`dush`、`duoc`、`dupi`、`ai-worker`、`ai-search`、
-  `ai-chat-box`、`hermes`。选 ducc 或 ducx 会运行对应客户端取 header；选其他源不运行
-  客户端，复用已有的 header，只把其中的 `source` 改成所选的源。账号里还没有 header 时，
-  先运行 ducc（失败再 ducx）取一个。
+- 计费源：`ducc`、`ducx`、`dush`、`generate-ducc`、`generate-ducx`、`generate-dush`、
+  `duoc`、`dupi`、`ai-worker`、`ai-search`、`ai-chat-box`、`hermes`。选 ducc 或 ducx 会运行
+  对应客户端取 header；选 `generate-*` 会运行 `scripts/du-generate-auth`，直接向鉴权服务取
+  对应 agent 的 header，计费记为那个 agent（`generate-ducc` 记为 `ducc`，header 里的
+  `source` 就是 `ducc`），原来的方式不变；选其他源不运行客户端，复用已有的 header，只把其中的
+  `source` 改成所选的源。账号里还没有 header 时，先运行 ducc（失败再 ducx）取一个，不会自动
+  退到 `generate-*`。
 - 额度查询(浏览器登录)：打开浏览器走统一认证，取回 cookie 供用量卡片使用。
 
 ### 账号
 
-同一个用户只有一个账号，`accountId` 是用户名。账号里放着 ducc 和 ducx 各自的 header
+同一个用户只有一个账号，`accountId` 是用户名。账号里放着各签发源（ducc、ducx、
+generate-ducc、generate-ducx、generate-dush）各自的 header
 （`sources`）、当前计费源（`active`）和额度查询的 cookie（`cookies`），每次登录只改
 其中一项，其余保留。
 
@@ -64,6 +73,27 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 1 秒，不调用模型。如果某个版本不再这样打印，就退回完整运行（ducc `-p "say OK"`，ducx
 `exec "say OK"`），这会调用一次模型。
 
+`generate-*` 不运行客户端：用 `bash` 在空的临时目录里运行 `scripts/du-generate-auth json <agent>` （不要求有执行权限），
+它读 `~/.comate/login-user/<用户>` 里的登录 JWT，向鉴权服务换 modelToken 和服务端签发的签名，本地拼出 header，约 0.5 秒，
+不落盘，不调用模型。只取 `modelToken` 和 `header` 两个值；脚本失败时只转述它自己以 `du-generate-auth: ` 开头的那行诊断（没有登录态、鉴权
+服务返回的 code 等）。header 里的版本号（`sourceVersion`）是脚本里写死的（ducc 2.1.76、ducx
+10.168.0.1、dush 0.1.1-rc.3），服务端返回 426 时用 `DU_VERSION` 覆盖。`User-Agent` 见「请求」。
+这三种在生产网关上都按各自的源计费，没有被记成 untrusted。账号下有多个登录态时
+用 `BAIDU_CC_USERNAME` 指定，测试环境用 `BAIDU_CC_SERVER_ENV=test`，这几个变量原样传给脚本。
+
+鉴权服务的地址和 client token 不在脚本里，在 `.env`（脚本的上一级目录，即插件目录；
+`DU_ENV_FILE=<文件>` 指定别处），模板是 `.env.example`：
+
+| 变量 | 作用 |
+| --- | --- |
+| `AUTH_PROD` / `CLIENT_TOKEN_PROD` | 生产鉴权服务的地址和它的 client token（`x-auth-client-token`） |
+| `AUTH_TEST` / `CLIENT_TOKEN_TEST` | 同上，`BAIDU_CC_SERVER_ENV=test` 时用 |
+| `LOGIN_DIR` | 登录态目录，不填是 `~/.comate/login-user`；值里的 `$HOME` 会换成真实的 HOME |
+
+脚本只读这几个变量，按 `KEY=VALUE` 一行一个解析（支持引号、`#` 注释、`export ` 前缀和 CRLF），
+不执行文件里的内容；环境里已经设了的同名变量优先于 `.env`。缺了地址或 client token 时，脚本说缺哪几个、
+去哪个文件找，插件把这句话带进登录失败的错误里。`.env` 在 `.gitignore` 里，装在别的机器上要自己建。
+
 ### 续期
 
 - 每个 header 的有效期是 `x-source-auth-timestamp` 加 7 天。账号的 `expires` 取各 header
@@ -78,11 +108,19 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 
 - 请求带 `x-api-key`、同一个 token 的 `Authorization: Bearer` 和 `comate_custom_header`，
   模型列表请求也一样。
-- 所有请求的 `User-Agent` 都是 ducc 自己的 `claude-cli/<sourceVersion> (external, sdk-cli)`：
-  版本取自这个请求带的签名 header 里的 `sourceVersion`（现在 ducc 的是 2.1.293），所以两者
-  总是一致，ducc 升级后不用改代码。header 里没有版本（ducx 的 header、额度面板的请求）时用
-  `lib/user-agent.mjs` 的 `CLIENT_UA`。网关加上的 `magpie/<版本>` 和 Bun 默认的 `Bun/<版本>`
-  都会换掉，模型列表请求也一样。
+- `User-Agent` 是签这个请求 header 的客户端自己的，`claude-cli` 只给 ducc：
+  - ducc：`claude-cli/<sourceVersion> (external, sdk-cli)`。版本取自请求带的签名 header 里的
+    `sourceVersion`（现在 ducc 的是 2.1.293），所以两者总是一致，ducc 升级后不用改代码。
+    header 里没有版本时用 `lib/user-agent.mjs` 的 `CLIENT_UA`。
+  - ducx（客户端或 `generate-ducx` 签的）：`codex_exec/<版本> (<系统>), originator: codex_exec`。
+    版本由 header 的 `sourceVersion` 推出（`10.168.0.1` 对应 codex `0.168.0`，即去掉第一段和最后
+    一段，再补 `0.`；这是按一个样本推的），读不出来用 `0.168.0`。系统看 header 的 `os`：`darwin`
+    （或 `macos`）固定是 `Mac OS 15.3.1; aarch64`，`linux`（以及其他值、没有 `os`）固定是
+    `CentOS 7.0.0; x86_64`，都不是本机真实的系统和架构。
+  - dush（`generate-dush` 签的）：`Anthropic/JS 0.91.1`，写死。
+  - 看的是签 header 的客户端，不是计费源：计费源选 `hermes` 但 header 是 ducx 签的，照样发 codex 的
+    UA。额度面板的请求不带签名 header，仍用 `CLIENT_UA`。
+  - 网关加上的 `magpie/<版本>` 和 Bun 默认的 `Bun/<版本>` 都会换掉，模型列表请求也一样。
 - 当前计费源的 header 过期时先重签。重签不了就改用另一个客户端仍有效的 header（按那个
   客户端计费）；都不行就不发送，直接返回 401 并带 `X-Magpie-Sign-In: expired`，magpie
   会把账号标成需要重新登录。
@@ -139,6 +177,9 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 | 变量 | 作用 |
 | --- | --- |
 | `MAGPIE_DUCC_PATH` / `MAGPIE_DUCX_PATH` | 客户端可执行文件，支持 `~/` 和 PATH 上的名字。不设时先找 PATH，再找 Comate 的安装位置（`~/.comate/baidu-cc/bin/ducc`、`~/.comate/.baidu-cx/baidu-cx/bin/ducx`） |
+| `MAGPIE_GENERATE_AUTH_PATH` | `generate-*` 运行的脚本，支持 `~/`。不设时用插件目录下的 `scripts/du-generate-auth` |
+| `BAIDU_CC_USERNAME` / `BAIDU_CC_SERVER_ENV` / `DU_VERSION` | 原样传给 `du-generate-auth`：多个登录态时指定用户、`test` 用测试环境、覆盖上报的客户端版本 |
+| `DU_ENV_FILE` | `du-generate-auth` 读的 `.env`，默认是脚本上一级目录的 `.env`；里面的变量见「取 header」 |
 | `MAGPIE_ONEAPI_HOME` | 客户端运行时的 HOME。magpie 在自己的 HOME（沙箱）下运行时，设成你真正的 HOME，客户端才找得到登录信息 |
 | `MAGPIE_ONEAPI_BASE` | 网关地址，默认 `https://oneapi-comate.baidu-int.com/v1`；额度面板用去掉 `/v1` 的同一地址。测试时指向本地服务 |
 | `MAGPIE_ONEAPI_BROWSER` | 额度查询登录用的浏览器路径。不设时按平台找 Chrome、Edge、Chromium |
@@ -156,6 +197,11 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 - 把 `expires` 改到 24 小时内，下一条命令前 magpie 调用 `auth.refresh`，之后的请求带新 header。
 
 多来源账号的合并、客户端之间的回退和额度 cookie 写回目前只有单元测试覆盖。
+
+生产环境（2026-11-18，`du-generate-auth` 直连生产鉴权服务）：三个 `generate-*` 各取一次 header
+约 0.4 到 0.6 秒；经插件登录后，每个源用 DeepSeek-V4.1-Flash 发一条请求，分别带 `claude-cli`、codex
+和 `Anthropic/JS` 的 User-Agent，网关都返回 200，模型列表也取得到，用量日志里的 source 分别是
+`ducc`、`ducx`、`dush`，没有 `-untrusted`。
 
 ## 限制和待办
 
@@ -178,7 +224,7 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 bun test
 ```
 
-98 个用例，只用假客户端、假浏览器和本地 HTTP 服务（或替换 `fetch`），不运行真实的
+133 个用例，只用假客户端、假 `du-generate-auth`（以及本地假鉴权服务下真实的脚本）、假浏览器和本地 HTTP 服务（或替换 `fetch`），不运行真实的
 ducc/ducx，也不访问网络。覆盖 header 解析（含脱敏的 ducc 2.1.258 真实输出）、客户端查找、
 快速探测与回退、超时结束进程组、错误信息不泄露客户端输出、有效期与续期、退避、过期不发送与
 客户端回退、401 重试、登录合并、额度 cookie 的域名匹配/删除/写回/过期判断、浏览器启动失败、
@@ -187,6 +233,9 @@ ducc/ducx，也不访问网络。覆盖 header 解析（含脱敏的 ducc 2.1.25
 ## 安全
 
 - 客户端的输出只取 token 和 header 两个值；错误信息只说缺了什么，不带输出内容。
-- 不读 `~/.comate` 下的凭据文件，也不自己实现签名协议，签名完全交给客户端。
+- 选 ducc/ducx 时不读 `~/.comate` 下的凭据文件，也不自己实现签名协议，签名完全交给客户端。
+  选 `generate-*` 时由 `scripts/du-generate-auth` 读 `~/.comate/login-user` 里的登录 JWT 发给
+  鉴权服务（签名仍是服务端签发的，插件不参与计算）。鉴权服务的地址和 client token 在 `.env`
+  里，已在 `.gitignore`，不进仓库；`.env.example` 只列变量名，不带值。
 - cookie 只发给 `baidu-int.com` 及其子域；浏览器登录用的临时 profile 用完即删。
 - 日志只写时间戳，不写 token、header 或 cookie。

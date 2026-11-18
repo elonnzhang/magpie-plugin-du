@@ -1,11 +1,13 @@
 // Baidu OneAPI (oneapi-comate) as a magpie provider plugin. Every request
 // carries the API token and the comate_custom_header that ducc or ducx
-// signs; the gateway bills by the header. A header is good for 7 days, and
-// magpie renews it through auth.refresh from its 6th by running the client
-// again (lib/probe.mjs).
+// signs, or that du-generate-auth gets for ducc, ducx or dush straight from
+// the auth server; the gateway bills by the header. A header is good for 7
+// days, and magpie renews it through auth.refresh from its 6th by signing it
+// again (lib/probe.mjs, lib/generate.mjs).
 
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { GENERATED, generate } from "./lib/generate.mjs"
 import { fieldOf } from "./lib/header.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
@@ -40,13 +42,22 @@ const stamp = (ms) => (Number.isFinite(ms) && ms > 0 ? `${new Date(ms).toISOStri
 
 // requests prefer the first of these a user has signed in.
 const PREFER = ["ducc", "ducx"]
-// the clients with a local binary that signs a header.
-const REAL = Object.keys(CLIENTS)
+// the sources that sign a header of their own: a client with a local binary
+// (lib/probe.mjs), or du-generate-auth as one of the agents (lib/generate.mjs).
+const REAL = [...Object.keys(CLIENTS), ...Object.keys(GENERATED)]
 // the sources a ducc/ducx header can be billed as — source not bound into
 // the signature, not v2-only (confirmed by trying each against the gateway).
 // The account's active source may be any of these; a non-REAL one reuses a
-// signed header with its source field overwritten.
-const BILLABLE = ["ducc", "ducx", "dush", "duoc", "dupi", "ai-worker", "ai-search", "ai-chat-box", "hermes"]
+// signed header with its source field overwritten. A generate-* source signs
+// its own header, as the agent it is named for.
+const BILLABLE = ["ducc", "ducx", "dush", ...Object.keys(GENERATED), "duoc", "dupi", "ai-worker", "ai-search", "ai-chat-box", "hermes"]
+// agentOf is a source's agent: what a generate-* source signs and is billed as
+// (its header's source), any other source being its own. The agent also decides
+// the User-Agent (lib/user-agent.mjs), whatever the request is later billed as:
+// claude-cli is only ever ducc's.
+const agentOf = (source) => GENERATED[source] ?? source
+// sign has a source sign a new header: through its client or du-generate-auth.
+const sign = (source) => (GENERATED[source] ? generate(source) : probe(source))
 // the sign-in choice that captures the quota cookies instead of a source.
 const QUOTA_CHOICE = "__quota__"
 // the account id when no signed header carried a username; the quota panel is
@@ -94,13 +105,14 @@ function baseReal(auth) {
 
 // activeCred is the credentials a request sends: the active source's own
 // header when it is a client, else a signed header with its source rewritten
-// to the active one — what the gateway bills by.
+// to the active one — what the gateway bills by. Each carries the agent that
+// signed it (agent), which the User-Agent follows.
 function activeCred(auth) {
   const sources = auth?.sources ?? {}
-  if (sources[auth?.active]) return sources[auth.active]
+  if (sources[auth?.active]) return { ...sources[auth.active], agent: agentOf(auth.active) }
   const b = baseReal(auth)
   if (!b) return null
-  return { access: sources[b].access, header: withSource(sources[b].header, auth.active), expires: sources[b].expires }
+  return { ...sources[b], header: withSource(sources[b].header, agentOf(auth.active)), agent: agentOf(b) }
 }
 
 // sendCred is what a request can go out with: the active source's
@@ -118,8 +130,8 @@ function sendCred(auth) {
 // still-good header carries the active source, which isn't bound into the
 // signature, so a retry never switches the billing source out from under them.
 function via(auth, s) {
-  const cred = auth.sources[s]
-  return s === auth.active ? cred : { ...cred, header: withSource(cred.header, auth.active) }
+  const cred = { ...auth.sources[s], agent: agentOf(s) }
+  return s === auth.active ? cred : { ...cred, header: withSource(cred.header, agentOf(auth.active)) }
 }
 
 // credentials are what a request carries: the token as both key headers, the
@@ -127,7 +139,7 @@ function via(auth, s) {
 // never magpie's (the gateway sets magpie/<version>) nor Bun's (what a fetch
 // without one gets).
 function credentials(cur) {
-  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header) }
+  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header, cur.agent) }
 }
 
 // upgraded is an account saved before there were several sources (a top-level
@@ -187,7 +199,7 @@ function signSource(state, source, issued) {
   if (f && Date.now() - f.at < BACKOFF) return Promise.reject(Object.assign(new Error(f.why), { backoff: true }))
   let p = state.flights.get(source)
   if (!p) {
-    p = probe(source)
+    p = sign(source)
       .then((cred) => {
         if (cred.issued && !(cred.issued > issued)) {
           throw new Error(`${source} gave back a header no newer than the one kept (${stamp(cred.issued)}); its auth server may be down`)
@@ -289,7 +301,7 @@ async function send(state, client, getAuth, input, init = {}) {
 // signed is a client's header as it signs one now: its credentials, or why
 // not (it throws).
 async function signed(state, source) {
-  const cred = await probe(source)
+  const cred = await sign(source)
   if (cred.issued && cred.issued + HEADER_TTL <= Date.now()) {
     throw new Error(`${source} gave a header signed at ${stamp(cred.issued)}, past its 7 days; its auth server may be down`)
   }
@@ -335,7 +347,11 @@ function signIn(state) {
       const quota = choice === QUOTA_CHOICE
       return {
         url: "",
-        instructions: quota ? "打开浏览器登录(统一认证)以读取本月额度…" : `读取 ${REAL.includes(choice) ? choice : "ducc/ducx"} 的 header,计费记为 ${choice}…`,
+        instructions: quota
+          ? "打开浏览器登录(统一认证)以读取本月额度…"
+          : GENERATED[choice]
+            ? `用 du-generate-auth 取 ${GENERATED[choice]} 的 header,计费记为 ${GENERATED[choice]}…`
+            : `读取 ${REAL.includes(choice) ? choice : "ducc/ducx"} 的 header,计费记为 ${choice}…`,
         method: "auto",
         async callback() {
           try {
@@ -474,7 +490,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         let list
         try {
           const res = await fetch(`${baseURL()}/models`, {
-            headers: { ...credentials(auth), "anthropic-version": "2023-06-01" },
+            headers: { ...credentials({ ...auth, agent: activeCred(upgraded(auth))?.agent }), "anthropic-version": "2023-06-01" },
             signal: AbortSignal.timeout(10_000),
           })
           if (!res.ok) return provider.models
