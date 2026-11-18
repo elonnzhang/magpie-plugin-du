@@ -39,28 +39,37 @@ magpie plugin login baidu-oneapi   # 在选项里选计费源，或「额度查�
 （选 `generate-*` 不需要客户端，只要 `~/.comate/login-user` 下有登录态，机器上有 `bash`、`curl` 和 `jq`，插件目录里有 `.env`：
 `cp .env.example .env`，填上鉴权服务的地址和 client token）。模型写作`baidu-oneapi/<model>`，例如 `baidu-oneapi/Opus 5.5`。
 
-登录方式只有一个「Baidu OneAPI」，选项有两类：
+登录方式只有一个「Baidu OneAPI」，选项有两类，**每个计费源登录一次，就是一个账号**：
 
 - 计费源：`ducc`、`ducx`、`dush`、`generate-ducc`、`generate-ducx`、`generate-dush`、
   `duoc`、`dupi`、`ai-worker`、`ai-search`、`ai-chat-box`、`hermes`。选 ducc 或 ducx 会运行
   对应客户端取 header；选 `generate-*` 会运行 `scripts/du-generate-auth`，直接向鉴权服务取
   对应 agent 的 header，计费记为那个 agent（`generate-ducc` 记为 `ducc`，header 里的
-  `source` 就是 `ducc`），原来的方式不变；选其他源不运行客户端，复用已有的 header，只把其中的
-  `source` 改成所选的源。账号里还没有 header 时，先运行 ducc（失败再 ducx）取一个，不会自动
-  退到 `generate-*`。
-- 额度查询(浏览器登录)：打开浏览器走统一认证，取回 cookie 供用量卡片使用。
+  `source` 就是 `ducc`），原来的方式不变；选其他源不是单独的签发源，用 ducc 签一个 header
+  （ducc 签不了就用 ducx），只把其中的 `source` 改成所选的源。不会自动退到 `generate-*`。
+- 额度查询(浏览器登录)：打开浏览器走统一认证，取回 cookie 供用量卡片使用，所有账号共用一份。
+  它也会建一个账号，用的是签了 header 的那个客户端（ducc，ducc 签不了就是 ducx）。
 
 ### 账号
 
-同一个用户只有一个账号，`accountId` 是用户名。账号里放着各签发源（ducc、ducx、
-generate-ducc、generate-ducx、generate-dush）各自的 header
-（`sources`）、当前计费源（`active`）和额度查询的 cookie（`cookies`），每次登录只改
-其中一项，其余保留。
+一个账号就是一个计费源：一个 token、一个 header，账号名是 `<用户名> - <源>`，例如
+`zhangjiabin02 - ducc`、`zhangjiabin02 - generate-dush`。账号里放着 `source`（计费源）、`signer`（谁签的
+header，除了借 ducc 或 ducx 签的源，就是 `source` 自己）、`access`、`header`、`expires`。
 
-magpie 保存登录结果时整体替换，也不会把已存的账号交给登录流程，所以插件只能保留本进程
-里见过的部分。在 GUI 或已加载过账号的进程里，先后登录 ducc、ducx、额度查询会累加；在新开
-的 `magpie plugin login` 进程里，每次登录都从空账号开始，之前存的其他部分会丢失。登出后
-再登录也从空账号开始。
+- 再登录同一个源，替换它自己的账号（magpie 按账号名认），不影响别的源。
+- 要换用哪个源：magpie 里把对应账号设为「首选」，或停用、移除别的账号。插件不指定账号，
+  magpie 按自己的规则在账号间选，一个账号限流或出错时换下一个，所以几个账号可以同时用。
+- 账号之间不共享 header，也不互相兜底：某个账号的 header 过期又签不了，就拒绝这个请求
+  （401 并带 `X-Magpie-Sign-In: expired`），magpie 换别的账号。
+- 旧版本存的账号（一个账号里放着 `sources`、`active`、`cookies`）第一次被用到时，只留下
+  它当时的计费源，转成这个源的账号并按新名字保存，cookie 转到共享的 `quota-cookies.json`；
+  其余的源要各自再登录一次。
+
+支持的 source 列表:
+https://oneapi-comate.baidu-int.com/api/source/options
+
+magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文档没说，插件不能指定；插件能定
+的只有账号名。
 
 ## 工作方式
 
@@ -96,13 +105,13 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 
 ### 续期
 
-- 每个 header 的有效期是 `x-source-auth-timestamp` 加 7 天。账号的 `expires` 取各 header
-  中最早且未过期的那个，任何一个快到期都会触发续期。
-- `refreshLead` 为 1 天：magpie 从第 6 天起，在 loader、模型列表或请求之前调用
-  `auth.refresh`，对每个已登录的客户端各重签一次。token 一般不变，变的是 header。
+- 每个账号的 header 有效期是 `x-source-auth-timestamp` 加 7 天，账号的 `expires` 就是它。
+- `refreshLead` 为 1 天：magpie 从第 6 天起，在 loader、模型列表或请求之前对这个账号调用
+  `auth.refresh`，由账号的 `signer` 重签一次，返回要合并进账号的字段（token、header、
+  `expires`）。token 一般不变，变的是 header。
 - 客户端失败，或拿回的 header 不比现有的新（例如鉴权服务挂了，给回缓存），都算失败，
-  10 分钟内不再运行这个客户端。部分成功时，失败的那个保持原样；全部失败时，把第一个失败
-  抛给 magpie，退避期内不重复抛。
+  10 分钟内不再运行这个客户端（几个账号用同一个签发源时共用这个退避）。失败抛给 magpie，
+  退避期内不重复抛。
 
 ### 请求
 
@@ -121,11 +130,10 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
   - 看的是签 header 的客户端，不是计费源：计费源选 `hermes` 但 header 是 ducx 签的，照样发 codex 的
     UA。额度面板的请求不带签名 header，仍用 `CLIENT_UA`。
   - 网关加上的 `magpie/<版本>` 和 Bun 默认的 `Bun/<版本>` 都会换掉，模型列表请求也一样。
-- 当前计费源的 header 过期时先重签。重签不了就改用另一个客户端仍有效的 header（按那个
-  客户端计费）；都不行就不发送，直接返回 401 并带 `X-Magpie-Sign-In: expired`，magpie
-  会把账号标成需要重新登录。
-- 网关返回 401 或 403 时，依次重签各客户端并重试。客户端签不了就用它手里未过期的 header，
-  但不会重发刚被拒绝的那个。
+- 账号的 header 过期时先重签。重签不了就不发送，直接返回 401 并带 `X-Magpie-Sign-In: expired`，
+  magpie 换别的账号；不会借用别的账号的 header。
+- 网关返回 401 或 403 时，让账号的 `signer` 重签，用新 header 再发一次；签不了，或拿回的就是
+  刚被拒绝的那个，就把这次的 401 或 403 原样给 magpie。
 
 ### 模型
 
@@ -142,7 +150,15 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 
 ### 用量卡片
 
-用额度查询登录取到的 cookie 读 `/api/mine/quota_info` 和 `/api/mine/usage_statistics`，显示：
+用额度查询登录取到的 cookie 读 `/api/mine/quota_info` 和 `/api/mine/usage_statistics`。
+
+额度是用户的，每个账号都一样，所以只显示在 magpie 标「首选」的那个账号上（读 magpie 的
+`logins.json` 里这个插件账号的 `first` 标记），其他账号的额度查询是停用的，不显示额度；
+读不到这个标记（没有文件、这个插件的账号都没标首选）时每个账号都显示。「设为首选」后下一次
+读用量就换过去。卡片上的名字用账号自己的名字，不用面板返回的用户名。缺 cookie 或登录过期只在
+卡片上提示，不会把账号标成已退出登录。
+
+卡片显示：
 
 - 本月额度：已用 / 上限（¥）。
 - 今日已用、本周已用：¥ 和 token。按北京时间计，周从周一开始，今天、本周、本月只请求一次统计。
@@ -168,9 +184,10 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
   或中途被关掉会立即报错，不等满 3 分钟。
 - 自动续签：短期的 `session` 几天就过期，统一认证的长期 cookie 会在重定向里重新签发。插件
   逐跳跟随重定向，只向 `baidu-int.com` 及其子域发 cookie，按 domain 和 path 匹配，处理
-  `Set-Cookie` 的删除（`Max-Age=0` 或已过期），并把更新后的 cookie 存回账号，下次直接带新的。
+  `Set-Cookie` 的删除（`Max-Age=0` 或已过期），并把更新后的 cookie 存回数据目录的
+  `quota-cookies.json`（0600，所有账号共用一份），下次直接带新的。
 - 过期判断：面板返回 401/403、返回 200 但 body 的 `code` 是 401/403、或返回统一认证登录页，
-  都算登录过期，magpie 会提示重新登录额度查询。其他非 2xx（如 502）只报错。
+  都算登录过期，卡片提示重新登录额度查询。其他非 2xx（如 502）只报错。
 
 ## 环境变量
 
@@ -183,6 +200,7 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 | `MAGPIE_ONEAPI_HOME` | 客户端运行时的 HOME。magpie 在自己的 HOME（沙箱）下运行时，设成你真正的 HOME，客户端才找得到登录信息 |
 | `MAGPIE_ONEAPI_BASE` | 网关地址，默认 `https://oneapi-comate.baidu-int.com/v1`；额度面板用去掉 `/v1` 的同一地址。测试时指向本地服务 |
 | `MAGPIE_ONEAPI_BROWSER` | 额度查询登录用的浏览器路径。不设时按平台找 Chrome、Edge、Chromium |
+| `MAGPIE_ONEAPI_DATA_DIR` | 插件存数据的目录（额度 cookie 的 `quota-cookies.json`），默认 `~/.config/magpie/plugin-work/baidu-oneapi`（主要给测试用） |
 
 ## 验证情况
 
@@ -196,7 +214,7 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
   发给网关的 model 是 `Opus 5.5`（`[1m]` 已去掉）。
 - 把 `expires` 改到 24 小时内，下一条命令前 magpie 调用 `auth.refresh`，之后的请求带新 header。
 
-多来源账号的合并、客户端之间的回退和额度 cookie 写回目前只有单元测试覆盖。
+三个账号（ducc、generate-ducx、generate-dush）同时发请求，生产网关都返回 200，分别记为 ducc、ducx、dush（2026-11-18）。账号的转换与改名、首选账号显示额度和额度 cookie 的共用目前只有单元测试覆盖。
 
 生产环境（2026-11-18，`du-generate-auth` 直连生产鉴权服务）：三个 `generate-*` 各取一次 header
 约 0.4 到 0.6 秒；经插件登录后，每个源用 DeepSeek-V4.1-Flash 发一条请求，分别带 `claude-cli`、codex
@@ -212,7 +230,6 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
   DeepSeek-V4-Flash-Vision-Exp 在 models.dev 里标为 deprecated，但网关仍提供，所以保留。
 - 如果已有内置或自定义的 `baidu-oneapi`，插件的 id 会变成 `baidu-oneapi-plugin`，引用
   `baidu-oneapi/<model>` 的 agent 配置和 `modelEfforts` 需要迁移。
-- 在新进程里分别登录会互相覆盖（见「账号」）。
 - 快速探测依赖 launcher 未公开的行为，最好请客户端维护方提供不调用模型的「输出凭据」命令。
   退回完整运行的路径已经有了。
 - Windows 未验证：结束整个进程组只在 POSIX 上实现。GUI 里的登录流程未验证。
@@ -224,10 +241,10 @@ magpie 保存登录结果时整体替换，也不会把已存的账号交给登�
 bun test
 ```
 
-133 个用例，只用假客户端、假 `du-generate-auth`（以及本地假鉴权服务下真实的脚本）、假浏览器和本地 HTTP 服务（或替换 `fetch`），不运行真实的
+140 个用例，只用假客户端、假 `du-generate-auth`（以及本地假鉴权服务下真实的脚本）、假浏览器和本地 HTTP 服务（或替换 `fetch`），不运行真实的
 ducc/ducx，也不访问网络。覆盖 header 解析（含脱敏的 ducc 2.1.258 真实输出）、客户端查找、
 快速探测与回退、超时结束进程组、错误信息不泄露客户端输出、有效期与续期、退避、过期不发送与
-客户端回退、401 重试、登录合并、额度 cookie 的域名匹配/删除/写回/过期判断、浏览器启动失败、
+账号之间互不借用、401 重试、每个源一个账号、旧账号转换、首选账号显示额度、额度 cookie 的域名匹配/删除/写回/过期判断、浏览器启动失败、
 用量卡片和模型列表。
 
 ## 安全

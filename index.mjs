@@ -4,12 +4,20 @@
 // the auth server; the gateway bills by the header. A header is good for 7
 // days, and magpie renews it through auth.refresh from its 6th by signing it
 // again (lib/probe.mjs, lib/generate.mjs).
+//
+// An account is one source: its token, its header, and the source that header
+// bills as. Signing in to another source makes another account (magpie keeps
+// them side by side and picks among them for each request, moving to the next
+// when one fails), signing in to the same source again replaces its account.
+// The accounts share nothing but the quota cookies (lib/cookies.mjs).
 
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { readCookies, writeCookies } from "./lib/cookies.mjs"
 import { GENERATED, generate } from "./lib/generate.mjs"
 import { fieldOf } from "./lib/header.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
+import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
 import { captureCookies, dayRange, fetchQuota, fetchUsageStats, gatewayBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
 import { clientUA } from "./lib/user-agent.mjs"
@@ -40,16 +48,16 @@ const ICON = (() => {
 
 const stamp = (ms) => (Number.isFinite(ms) && ms > 0 ? `${new Date(ms).toISOString().slice(0, 16)}Z` : "an unknown time")
 
-// requests prefer the first of these a user has signed in.
+// a source with no signer of its own is signed through the first of these that can.
 const PREFER = ["ducc", "ducx"]
 // the sources that sign a header of their own: a client with a local binary
 // (lib/probe.mjs), or du-generate-auth as one of the agents (lib/generate.mjs).
 const REAL = [...Object.keys(CLIENTS), ...Object.keys(GENERATED)]
-// the sources a ducc/ducx header can be billed as — source not bound into
-// the signature, not v2-only (confirmed by trying each against the gateway).
-// The account's active source may be any of these; a non-REAL one reuses a
-// signed header with its source field overwritten. A generate-* source signs
-// its own header, as the agent it is named for.
+// the sources an account can be: the header's source field is what the gateway
+// bills by, and it isn't bound into the signature (confirmed by trying each
+// against the gateway), so a source that isn't REAL is an account on a header
+// ducc or ducx signed, with its source field overwritten. A generate-* source
+// signs its own header, as the agent it is named for.
 const BILLABLE = ["ducc", "ducx", "dush", ...Object.keys(GENERATED), "duoc", "dupi", "ai-worker", "ai-search", "ai-chat-box", "hermes"]
 // agentOf is a source's agent: what a generate-* source signs and is billed as
 // (its header's source), any other source being its own. The agent also decides
@@ -60,24 +68,15 @@ const agentOf = (source) => GENERATED[source] ?? source
 const sign = (source) => (GENERATED[source] ? generate(source) : probe(source))
 // the sign-in choice that captures the quota cookies instead of a source.
 const QUOTA_CHOICE = "__quota__"
-// the account id when no signed header carried a username; the quota panel is
+// the name of an account whose header carried no username; the quota panel is
 // then asked by cookie alone, not literally for a user named "me".
 const NO_USERNAME = "me"
 
-// credOf is one client's signed credentials, kept with its own 7-day expiry.
+// credOf is one signing's credentials, kept with its own 7-day expiry.
 const credOf = (cred) => ({ access: cred.token, header: cred.header, expires: (cred.issued || Date.now()) + HEADER_TTL })
 
-// preferred is the real client a request falls back to, in PREFER order.
-const preferred = (sources) => PREFER.find((s) => sources?.[s]) ?? Object.keys(sources ?? {})[0]
-
-// usernameOf is the username a signed header carries.
-function usernameOf(sources) {
-  for (const s of Object.values(sources ?? {})) {
-    const u = fieldOf(s.header, "username")
-    if (u) return u
-  }
-  return ""
-}
+const expiredCred = (cred) => !(Number(cred?.expires) > Date.now())
+const issuedOfCred = (cred) => Number(cred?.expires) - HEADER_TTL || 0
 
 // withSource is a signed header with its source field set to another source.
 function withSource(header, source) {
@@ -88,112 +87,83 @@ function withSource(header, source) {
   }
 }
 
-const expiredCred = (cred) => !(Number(cred?.expires) > Date.now())
-const issuedOfCred = (cred) => Number(cred?.expires) - HEADER_TTL || 0
+// billedHeader is a header as an account of source bills it: its source field
+// the agent of source, which a header signed through another source gets set.
+const billedHeader = (source, header) => (fieldOf(header, "source") === agentOf(source) ? header : withSource(header, agentOf(source)))
 
-// signedReals are the clients the account holds a signed header of.
-const signedReals = (auth) => REAL.filter((s) => auth?.sources?.[s])
+// accountIdOf is the name of an account, "<user> - <source>": magpie names an
+// account from it, so the accounts of one user read as the sources they are, and
+// signing in to a source again replaces that source's account and no other.
+const accountIdOf = (source, header) => `${fieldOf(header, "username") || NO_USERNAME} - ${source}`
 
-// baseReal is the client whose signed header backs the active source: the
-// active one when it is a client, else a client whose header is still good
-// (or any signed one when none is).
-function baseReal(auth) {
-  const all = signedReals(auth)
-  if (all.includes(auth?.active)) return auth.active
-  return all.find((s) => !expiredCred(auth.sources[s])) ?? all[0]
-}
-
-// activeCred is the credentials a request sends: the active source's own
-// header when it is a client, else a signed header with its source rewritten
-// to the active one — what the gateway bills by. Each carries the agent that
-// signed it (agent), which the User-Agent follows.
-function activeCred(auth) {
-  const sources = auth?.sources ?? {}
-  if (sources[auth?.active]) return { ...sources[auth.active], agent: agentOf(auth.active) }
-  const b = baseReal(auth)
-  if (!b) return null
-  return { ...sources[b], header: withSource(sources[b].header, agentOf(auth.active)), agent: agentOf(b) }
-}
-
-// sendCred is what a request can go out with: the active source's
-// credentials, or — when that is a client's header that is past its days —
-// another client's header that is still good, billed as the active source.
-function sendCred(auth) {
-  const cur = activeCred(auth)
-  if (cur && !expiredCred(cur)) return cur
-  const s = signedReals(auth).find((r) => !expiredCred(auth.sources[r]))
-  return s ? via(auth, s) : null
-}
-
-// via is the credentials a request bills with through client s: billed as the
-// active source the user chose. s itself needs no rewrite; another client's
-// still-good header carries the active source, which isn't bound into the
-// signature, so a retry never switches the billing source out from under them.
-function via(auth, s) {
-  const cred = { ...auth.sources[s], agent: agentOf(s) }
-  return s === auth.active ? cred : { ...cred, header: withSource(cred.header, agentOf(auth.active)) }
-}
-
-// credentials are what a request carries: the token as both key headers, the
-// comate_custom_header the client signed, and the client's own User-Agent —
-// never magpie's (the gateway sets magpie/<version>) nor Bun's (what a fetch
-// without one gets).
-function credentials(cur) {
-  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header, cur.agent) }
-}
-
-// upgraded is an account saved before there were several sources (a top-level
-// source and header, no sources map) seen as one source of the new account.
-function upgraded(auth) {
-  if (auth?.type !== "oauth" || auth.sources || !REAL.includes(auth.source) || !auth.access || !auth.header) return auth
-  return { ...auth, active: auth.source, sources: { [auth.source]: { access: auth.access, header: auth.header, expires: auth.expires } }, cookies: [] }
-}
-
-// buildAccount is magpie's one sign-in for a user, a base merged with a
-// patch: the real clients' signed headers (sources), the active source a
-// request bills as, and the quota cookies. Each sign-in choice changes one of
-// them, the rest kept. accountId is the username, so it is the one account.
-// expires is the soonest of the headers still good, so magpie renews before
-// any of them runs out, not only the active one.
-function buildAccount(base, patch = {}) {
-  const sources = patch.sources ?? base.sources ?? {}
-  const cookies = patch.cookies ?? base.cookies ?? []
-  const active = patch.active ?? base.active ?? preferred(sources)
-  const a = { type: "oauth", accountId: usernameOf(sources) || base.accountId || NO_USERNAME, refresh: randomUUID(), active, sources, cookies }
-  const cur = activeCred(a)
-  if (cur) {
-    const live = REAL.map((s) => Number(sources[s]?.expires)).filter((e) => e > Date.now())
-    a.access = cur.access
-    a.header = cur.header
-    a.expires = live.length ? Math.min(...live) : cur.expires
+// accountOf is the account of a source, from what signer signed for it.
+function accountOf(source, signer, cred) {
+  const header = billedHeader(source, cred.header)
+  return {
+    type: "oauth",
+    accountId: accountIdOf(source, header),
+    refresh: randomUUID(),
+    source,
+    signer,
+    access: cred.access,
+    header,
+    expires: cred.expires,
   }
-  return a
+}
+// credentials are what a request carries: the token as both key headers, the
+// comate_custom_header that was signed, and the User-Agent of the agent that
+// signed it — never magpie's (the gateway sets magpie/<version>) nor Bun's
+// (what a fetch without one gets).
+function credentials(cur) {
+  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header, agentOf(cur.signer)) }
 }
 
-// known is the account last seen through a hook's getAuth (or signed in just
-// now), so a sign-in that changes one part (a source, or the quota cookies)
-// keeps the rest even though magpie saves the account whole, not merged. A
-// hook that finds no account (signed out) forgets it. It lives on the per-
-// instance state the factory makes, not module-wide, so two accounts (or two
-// plugin instances) never fold into one another.
-const remember = (state, auth) => {
-  state.known = auth?.type === "oauth" && auth.sources ? auth : null
+// upgraded is an account an older version saved, seen as one source's account.
+// The first had one source and header on the account itself. The second held
+// every signed source (sources), the one billed as (active) and the quota
+// cookies: its active source stays, as an account of its own, and the others
+// are signed in again as accounts.
+function upgraded(auth) {
+  if (auth?.type !== "oauth") return auth
+  if (auth.signer) {
+    // named "<source> · <user>" by the first of this version: renamed, as it is used
+    const first = `${auth.source} · ${fieldOf(auth.header, "username") || NO_USERNAME}`
+    return auth.accountId === first ? { ...auth, accountId: accountIdOf(auth.source, auth.header) } : auth
+  }
+  if (!auth.sources) {
+    if (!REAL.includes(auth.source) || !auth.access || !auth.header) return auth
+    return { ...auth, ...accountOf(auth.source, auth.source, auth), refresh: auth.refresh, expires: auth.expires }
+  }
+  const signed = REAL.filter((s) => auth.sources[s])
+  const source = auth.active ?? signed[0]
+  const signer = auth.sources[source] ? source : (signed.find((s) => !expiredCred(auth.sources[s])) ?? signed[0])
+  if (!source || !signer) return auth
+  const { access, header, expires } = auth.sources[signer]
+  return { ...accountOf(source, signer, { access, header, expires }), refresh: auth.refresh }
 }
 
-// current is the account getAuth gives, in the shape this version keeps.
-async function current(state, getAuth) {
-  const auth = upgraded(await getAuth())
-  remember(state, auth)
+// current is the account getAuth gives, in the shape this version keeps. One
+// an older version saved is kept so from now on, and its quota cookies (if
+// there are any and none are kept yet) go where every account finds them.
+async function current(client, getAuth) {
+  const raw = await getAuth()
+  const auth = upgraded(raw)
+  if (auth !== raw && auth?.signer) {
+    try {
+      if (Array.isArray(raw.cookies) && raw.cookies.length && !(await readCookies())) await writeCookies(raw.cookies)
+      await client.auth.set({ path: { id: PROVIDER }, body: auth })
+    } catch {}
+  }
   return auth
 }
 
-// One run of each client at a time, and none within BACKOFF of one that
-// failed: what everyone asking at once is given. Kept on the per-instance
-// state (state.flights, state.failures), with `known`.
+// One run of each source at a time, and none within BACKOFF of one that
+// failed: what every account asking at once is given. Kept on the per-instance
+// state (state.flights, state.failures).
 
-// signSource has the client sign anew, newer than issued (ms); its result is
-// the source's credentials. It throws why not; within BACKOFF of a failed
-// run, with backoff set and that run's reason, without running the client.
+// signSource has the source sign anew, newer than issued (ms); its result is
+// the credentials. It throws why not; within BACKOFF of a failed run, with
+// backoff set and that run's reason, without running the client.
 function signSource(state, source, issued) {
   const f = state.failures.get(source)
   if (f && Date.now() - f.at < BACKOFF) return Promise.reject(Object.assign(new Error(f.why), { backoff: true }))
@@ -218,14 +188,16 @@ function signSource(state, source, issued) {
   return p
 }
 
-// renew re-signs a client, folds its fresh header into the account, and keeps
-// the account whole (client.auth.set saves it). The active source is left as
-// it was — a billed-as source keeps billing as itself, on the new header.
-async function renew(state, client, auth, source) {
-  const cur = await signSource(state, source, issuedOfCred(auth?.sources?.[source]))
-  const next = buildAccount(auth, { sources: { ...auth.sources, [source]: cur } })
+// signedFields is what a new signing changes on an account: the token, the
+// header (its source still the one the account bills as) and its 7 days.
+const signedFields = (auth, cred) => ({ refresh: randomUUID(), access: cred.access, header: billedHeader(auth.source, cred.header), expires: cred.expires })
+
+// renew has the account's signer sign anew and keeps the result on the account
+// (client.auth.set saves it whole).
+async function renew(state, client, auth) {
+  const cred = await signSource(state, auth.signer, issuedOfCred(auth))
+  const next = { ...auth, ...signedFields(auth, cred) }
   await client.auth.set({ path: { id: PROVIDER }, body: next })
-  state.known = next
   return next
 }
 
@@ -235,70 +207,47 @@ function refusal(message) {
     headers: { "content-type": "application/json", "x-magpie-sign-in": "expired" },
   })
 }
-
-// send makes a request with the account's active source. A header past its 7
-// days is renewed first; the request is refused when no source can sign one.
-// When the active client can't renew, another client's still-good header
-// carries it. A 401 or 403 is retried, re-signing each source in turn — so a
-// request still goes out when one client's auth is down but the other's works.
+// send makes a request with the account's header. One past its 7 days is
+// renewed first; the request is refused when its signer can't sign one, and
+// magpie then moves on to another account. A 401 or 403 is retried once, with
+// the header signed anew.
 async function send(state, client, getAuth, input, init = {}) {
-  let auth = await current(state, getAuth)
-  const reals = signedReals(auth)
-  if (!reals.length) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
-  const b = baseReal(auth)
-  const order = [b, ...reals.filter((s) => s !== b)]
+  let auth = await current(client, getAuth)
+  if (auth?.type !== "oauth" || !auth.signer || !auth.access || !auth.header) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
   const go = (cur) => {
     const headers = new Headers(init.headers)
     for (const [k, v] of Object.entries(credentials(cur))) headers.set(k, v)
     return fetch(input, { ...init, headers })
   }
-  let cur = activeCred(auth)
-  if (!cur || expiredCred(cur)) {
-    cur = null
-    let why = ""
-    for (const s of order) {
-      try {
-        auth = await renew(state, client, auth, s)
-        const c = activeCred(auth)
-        if (c && !expiredCred(c)) {
-          cur = c
-          break
-        }
-      } catch (e) {
-        why = e?.message ?? String(e)
-      }
-      cur = sendCred(auth)
-      if (cur) break
+  if (expiredCred(auth)) {
+    try {
+      auth = await renew(state, client, auth)
+    } catch (e) {
+      return refusal(`${PROVIDER}: the header expired and could not be renewed (${e?.message ?? e}). Check ${auth.signer}, then sign in to ${PROVIDER} again.`)
     }
-    if (!cur) return refusal(`${PROVIDER}: the header expired and could not be renewed (${why}). Check ducc/ducx, then sign in to ${PROVIDER} again.`)
   }
-  let res = await go(cur)
+  const res = await go(auth)
   if (res.status !== 401 && res.status !== 403) return res
-  for (const s of order) {
-    let next = auth
-    try {
-      next = await renew(state, client, auth, s)
-      auth = next
-    } catch {}
-    // the client's new header, or, when it can't sign, the one kept — unless
-    // that is the very one the gateway just turned away
-    const c = via(next, s)
-    if (expiredCred(c) || (c.header === cur.header && c.access === cur.access)) continue
-    let again
-    try {
-      again = await go(c)
-    } catch {
-      continue
-    }
-    await res.body?.cancel().catch(() => {})
-    res = again
-    cur = c
-    if (res.status !== 401 && res.status !== 403) return res
+  // turned away: signed anew, and sent once more unless that is the very header
+  // the gateway just refused (the client's cache, its auth server being down)
+  let next
+  try {
+    next = await renew(state, client, auth)
+  } catch {
+    return res
   }
-  return res
+  if (next.header === auth.header && next.access === auth.access) return res
+  let again
+  try {
+    again = await go(next)
+  } catch {
+    return res
+  }
+  await res.body?.cancel().catch(() => {})
+  return again
 }
 
-// signed is a client's header as it signs one now: its credentials, or why
+// signed is a source's header as it signs one now: its credentials, or why
 // not (it throws).
 async function signed(state, source) {
   const cred = await sign(source)
@@ -309,8 +258,9 @@ async function signed(state, source) {
   return credOf(cred)
 }
 
-// signAny is the first client that signs, for a sign-in that needs a header
-// but has none; it throws the first client's reason when none does.
+// signAny is the first client that signs, for a sign-in to a source that has
+// no signer of its own (or to the quota); it throws the first client's reason
+// when none does.
 async function signAny(state) {
   let first
   for (const s of PREFER.filter((p) => REAL.includes(p))) {
@@ -322,14 +272,13 @@ async function signAny(state) {
   }
   throw first ?? new Error("no client to sign with")
 }
-
-// signIn is the one sign-in for Baidu OneAPI. Its select asks which source to
-// bill as, or 额度查询 to read the quota: a source choice runs the client (or,
-// for a billed-as source, reuses a signed header) and sets the account's
-// active source; 额度查询 opens a browser once for the quota cookies. Either
-// keeps the account's other parts (lib/quota.mjs, buildAccount via `known`),
-// as far as this process knows them: magpie hands a sign-in no stored account,
-// so one run in a fresh process (magpie plugin login) starts from nothing.
+// signIn is the sign-in for Baidu OneAPI. Its select asks which source the new
+// account is for, or 额度查询 to read the quota. A source with a signer of its
+// own (ducc, ducx, generate-*) runs it; any other is signed through the first
+// client that can, its header's source set to the one chosen. Each makes the
+// account of that source, replacing the one it had and leaving the others.
+// 额度查询 opens a browser once for the quota cookies, kept for every account,
+// and makes the account of the client that signed, since a sign-in makes one.
 function signIn(state) {
   return {
     type: "oauth",
@@ -338,7 +287,7 @@ function signIn(state) {
       {
         type: "select",
         key: "source",
-        message: "计费源(或登录查看额度)",
+        message: "计费源,每个源一个账号(或登录查看额度)",
         options: [...BILLABLE.map((s) => ({ label: s, value: s })), { label: "额度查询(浏览器登录)", value: QUOTA_CHOICE }],
       },
     ],
@@ -356,17 +305,17 @@ function signIn(state) {
         async callback() {
           try {
             if (!quota && !BILLABLE.includes(choice)) return { type: "failed", error: `unknown source ${choice}; pick one of ${BILLABLE.join(", ")}` }
-            const base = state.known ?? {}
-            const sources = { ...(base.sources ?? {}) }
-            if (REAL.includes(choice)) {
-              sources[choice] = await signed(state, choice)
-            } else if (!REAL.some((s) => sources[s])) {
-              // a billed-as source, or the quota's account, needs a signed header; none yet
-              const [s, cred] = await signAny(state)
-              sources[s] = cred
+            let source = choice
+            let signer = choice
+            let cred
+            if (quota || !REAL.includes(choice)) {
+              ;[signer, cred] = await signAny(state)
+              if (quota) source = signer
+            } else {
+              cred = await signed(state, choice)
             }
-            const account = quota ? buildAccount(base, { sources, cookies: await captureCookies() }) : buildAccount(base, { sources, active: choice })
-            state.known = account
+            const account = accountOf(source, signer, cred)
+            if (quota) await writeCookies(await captureCookies())
             return { ...account, type: "success" }
           } catch (e) {
             return { type: "failed", error: e?.message ?? String(e) }
@@ -377,21 +326,14 @@ function signIn(state) {
   }
 }
 
-// keepCookies saves the quota cookies the SSO re-minted, on the account as it
-// is now. It is only a courtesy to the next ask, so a failure to save is not
-// the usage's.
-async function keepCookies(state, client, getAuth, cookies) {
-  try {
-    const latest = await current(state, getAuth)
-    if (latest?.type !== "oauth" || !latest.sources) return
-    const next = { ...latest, cookies }
-    await client.auth.set({ path: { id: PROVIDER }, body: next })
-    state.known = next
-  } catch {}
-}
-
+// keepCookies saves the quota cookies the SSO re-minted, in the one place
+// every account reads them from. It is only a courtesy to the next ask, so a
+// failure to save is not the usage's.
+const keepCookies = (cookies) => writeCookies(cookies).catch(() => {})
 export const BaiduOneAPIPlugin = async ({ client }) => {
-  const state = { known: null, flights: new Map(), failures: new Map() }
+  // the signing in flight and the signings that failed, of every account (by
+  // source); an account's own state is only what getAuth gives for it
+  const state = { flights: new Map(), failures: new Map() }
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -406,37 +348,41 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       provider: PROVIDER,
       icon: ICON,
       methods: [signIn(state)],
+      // runs once for each account, with its own getAuth
       async loader(getAuth) {
-        const auth = await current(state, getAuth)
-        const cur = auth?.type === "oauth" ? activeCred(auth) : null
-        if (!cur?.access || !cur?.header) return {}
+        const auth = await current(client, getAuth)
+        if (auth?.type !== "oauth" || !auth.signer || !auth.access || !auth.header) return {}
         return {
           baseURL: baseURL(),
-          apiKey: cur.access,
-          headers: credentials(cur),
+          apiKey: auth.access,
+          headers: credentials(auth),
           fetch: (input, init) => send(state, client, getAuth, input, init),
         }
       },
-      // magpie's own hook: the account's monthly quota. It reads
-      // /api/mine/quota_info with the cookies the 额度查询 sign-in captured — they
-      // re-mint a session on their own (lib/quota.mjs). Without cookies, or once
+      // magpie's own hook, run for each account: the user's monthly quota. It
+      // reads /api/mine/quota_info with the cookies the 额度查询 sign-in
+      // captured — they re-mint a session on their own (lib/quota.mjs) and are
+      // the same for every account (lib/cookies.mjs). Without cookies, or once
       // they no longer sign in, it asks magpie for a new sign-in, where picking
       // 额度查询 captures them through the browser.
       async usage(getAuth) {
-        const auth = await current(state, getAuth)
-        if (auth?.type !== "oauth" || !auth.sources) return {}
-        if (!Array.isArray(auth.cookies) || auth.cookies.length === 0) {
-          return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "expired" }
-        }
+        const auth = await current(client, getAuth)
+        if (auth?.type !== "oauth" || !auth.signer) return {}
+        // the quota is the user's, the same on every account: shown on the one magpie
+        // marks preferred (lib/preferred.mjs), the others have none
+        if (!(await isPreferred(PROVIDER, auth.accountId))) return {}
+        // a missing or lapsed quota login is the quota's trouble, not the account's:
+        // its token is fine, and magpie stops asking an account it was told is signed out
+        const kept = await readCookies()
+        if (!kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
         try {
           // each ask goes on from the cookies the one before left: the SSO
           // re-mints the session on a redirect only once
-          let jar = auth.cookies
+          let jar = kept
           const onJar = (grown) => (jar = grown)
-          // the panel keys the quota by username; with only the "me" placeholder
-          // (no header carried one) ask by cookie alone, which the SSO ties to the
-          // signed-in user, rather than literally for a user named "me"
-          const username = auth.accountId === NO_USERNAME ? "" : auth.accountId
+          // the panel keys the quota by username; with none in the header ask by
+          // cookie alone, which the SSO ties to the signed-in user
+          const username = fieldOf(auth.header, "username")
           const data = await fetchQuota(jar, { username, onJar })
           // today, the week and the month by model come from one ask of the
           // statistics; failing, they leave the month's quota, not the card
@@ -445,54 +391,41 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
             if (e?.expired) throw e
             return null
           })
-          if (!sameJar(auth.cookies, jar)) await keepCookies(state, client, getAuth, jar)
-          return { ...shapeQuota(data, { stats, range, left: quotaLeft() }), signIn: "kept" }
+          if (!sameJar(kept, jar)) await keepCookies(jar)
+          // magpie names the account on its card from `user`: the account's own name, not the panel's
+          return { ...shapeQuota(data, { stats, range, left: quotaLeft() }), user: auth.accountId, signIn: "kept" }
         } catch (e) {
-          if (e?.expired) return { error: "额度登录已过期,请重新登录「额度查询」", signIn: "expired" }
+          if (e?.expired) return { error: "额度登录已过期,请重新登录「额度查询」", signIn: "kept" }
           return { error: e?.message ?? String(e), signIn: "kept" }
         }
       },
-      // run by magpie from RENEW_LEAD before the earliest source expires: each
-      // signed client signs anew, a source kept as it was when it can't. When
-      // none could, the first real failure is thrown (a client within BACKOFF
-      // of one that failed is left quiet), so magpie sees it.
+      // run by magpie from RENEW_LEAD before the account's header expires, with
+      // the account as saved: its source signs anew, and the fields that change
+      // merge into the account. A source within BACKOFF of a run that failed is
+      // left quiet; any other failure is thrown, so magpie sees it.
       async refresh(stored) {
         const auth = upgraded(stored)
-        remember(state, auth)
-        const reals = signedReals(auth)
-        if (!reals.length) return undefined
-        const sources = {}
-        let renewed = false
-        let failure
-        for (const s of reals) {
-          try {
-            sources[s] = await signSource(state, s, issuedOfCred(auth.sources[s]))
-            renewed = true
-          } catch (e) {
-            sources[s] = auth.sources[s]
-            if (!e?.backoff) failure ??= e
-          }
+        if (auth?.type !== "oauth" || !auth.signer) return undefined
+        let cred
+        try {
+          cred = await signSource(state, auth.signer, issuedOfCred(auth))
+        } catch (e) {
+          if (e?.backoff) return undefined
+          throw e
         }
-        if (!renewed) {
-          if (failure) throw failure
-          return undefined
-        }
-        const next = buildAccount(auth, { sources })
-        state.known = next
-        return next
+        return { ...(auth === stored ? {} : auth), ...signedFields(auth, cred) }
       },
       refreshLead: RENEW_LEAD,
     },
     provider: {
       id: PROVIDER,
+      // runs once for each account, with its own login
       async models(provider, { auth } = {}) {
-        if (auth?.type !== "oauth" || !auth.access || !auth.header) return provider.models
+        const acc = upgraded(auth)
+        if (acc?.type !== "oauth" || !acc.signer || !acc.access || !acc.header) return provider.models
         let list
         try {
-          const res = await fetch(`${baseURL()}/models`, {
-            headers: { ...credentials({ ...auth, agent: activeCred(upgraded(auth))?.agent }), "anthropic-version": "2023-06-01" },
-            signal: AbortSignal.timeout(10_000),
-          })
+          const res = await fetch(`${baseURL()}/models`, { headers: { ...credentials(acc), "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(10_000) })
           if (!res.ok) return provider.models
           const body = await res.json()
           list = body?.data ?? body?.models
@@ -515,3 +448,4 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
     },
   }
 }
+

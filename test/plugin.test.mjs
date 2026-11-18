@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MODELS } from "../lib/models.mjs"
+import { readCookies, writeCookies } from "../lib/cookies.mjs"
 import { dayRange } from "../lib/quota.mjs"
 
 const DAY = 24 * 3600e3
@@ -143,89 +144,41 @@ async function signIn(p, source) {
 }
 
 describe("sign-in", () => {
-  test("one method; the header it reads is good for 7 days", async () => {
+  test("one method; an account is one source: its token and its header, good for 7 days", async () => {
     const p = await plugin()
     expect(p.hooks.auth.methods.map((m) => [m.type, m.label])).toEqual([["oauth", "Baidu OneAPI"]])
     const issued = Date.parse(readFileSync(join(dir, "ts"), "utf8"))
     const r = await signIn(p)
-    expect(r).toMatchObject({ type: "success", accountId: "u", active: "ducc", access: "token-1" })
-    expect(r.sources.ducc).toMatchObject({ access: "token-1", expires: issued + 7 * DAY })
-    expect(r.sources.ducx).toBeUndefined()
+    expect(r).toMatchObject({ type: "success", accountId: "u - ducc", source: "ducc", signer: "ducc", access: "token-1", expires: issued + 7 * DAY })
+    expect(r).not.toHaveProperty("sources")
     expect(JSON.parse(r.header)).toMatchObject({ source: "ducc", repo: "", "x-source-auth-timestamp": minute(issued) })
     expect(p.hooks.auth.refreshLead).toBe(DAY)
   })
 
-  test("picking another source folds it onto the one account", async () => {
-    const p = await plugin()
-    await signIn(p) // ducc
-    await p.hooks.auth.loader(p.getAuth) // the plugin remembers the account
+  test("each source is an account of its own, named by the source; the same source again is the same account", async () => {
+    const a = await plugin()
+    const b = await plugin()
+    const ducc = await signIn(a)
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
-    const r = await signIn(p, "ducx")
-    expect(r).toMatchObject({ type: "success", accountId: "u", active: "ducx" })
-    expect(Object.keys(r.sources).sort()).toEqual(["ducc", "ducx"])
-    expect(r.sources.ducx.access).toBe("token-x")
+    const ducx = await signIn(b, "ducx")
+    expect([ducc.accountId, ducx.accountId]).toEqual(["u - ducc", "u - ducx"])
+    expect(ducx).toMatchObject({ source: "ducx", signer: "ducx", access: "token-x" })
+    expect((await signIn(a)).accountId).toBe(ducc.accountId) // what magpie replaces an account by
   })
 
-  test("a billed-as source reuses ducc's header with its source overwritten", async () => {
+  test("a billed-as source is an account on a header ducc signed, its source overwritten", async () => {
     const p = await plugin()
-    await signIn(p) // ducc
-    await p.hooks.auth.loader(p.getAuth)
     const r = await signIn(p, "hermes")
-    expect(r).toMatchObject({ type: "success", active: "hermes", access: "token-1" })
+    expect(r).toMatchObject({ type: "success", accountId: "u - hermes", source: "hermes", signer: "ducc", access: "token-1" })
     expect(JSON.parse(r.header).source).toBe("hermes")
-    expect(Object.keys(r.sources)).toEqual(["ducc"]) // no new client run
+    expect(runs()).toBe(1)
   })
 
-  test("a sign-in keeps what this process just signed in, with no hook between", async () => {
+  test("a billed-as source is signed through ducx when ducc can't", async () => {
     const p = await plugin()
-    await signIn(p) // ducc
+    set("fail", "")
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
-    const r = await signIn(p, "ducx")
-    expect(Object.keys(r.sources).sort()).toEqual(["ducc", "ducx"])
-  })
-
-  test("a sign-in after the account was signed out starts from nothing", async () => {
-    const p = await plugin()
-    await signIn(p) // ducc
-    await p.hooks.auth.loader(p.getAuth)
-    p.stored.auth = undefined // logged out; the next hook finds no account
-    await p.hooks.auth.loader(p.getAuth)
-    process.env.MAGPIE_DUCX_PATH = fakeDucx()
-    const r = await signIn(p, "ducx")
-    expect(Object.keys(r.sources)).toEqual(["ducx"])
-  })
-
-  test("two instances of the same module keep separate accounts (per-instance known)", async () => {
-    const { BaiduOneAPIPlugin } = await import(`../index.mjs?copy=iso-${++n}`)
-    const inst = async () => {
-      const stored = { auth: undefined }
-      const hooks = await BaiduOneAPIPlugin({ client: { auth: { set: async ({ body }) => (stored.auth = body) } } })
-      return { stored, hooks, getAuth: async () => stored.auth }
-    }
-    const run = async ({ hooks, stored }, source) => {
-      const r = await (await hooks.auth.methods[0].authorize(source ? { source } : undefined)).callback()
-      if (r.type === "success") stored.auth = { type: "oauth", ...(({ type: _t, ...f }) => f)(r) }
-      return r
-    }
-    const a = await inst()
-    const b = await inst()
-    await run(a) // instance A signs in ducc
-    await a.hooks.auth.loader(a.getAuth) // and remembers account u
-    // B is a different instance: a billed-as sign-in with no prior sign-in must
-    // sign its own header (run the client), never reuse A's remembered sources
-    const before = runs()
-    const r = await run(b, "hermes")
-    expect(r).toMatchObject({ type: "success", active: "hermes" })
-    expect(Object.keys(r.sources)).toEqual(["ducc"])
-    expect(runs()).toBe(before + 1)
-  })
-
-  test("keeps the quota cookies when another source is picked", async () => {
-    const p = await plugin()
-    await signIn(p)
-    p.stored.auth.cookies = [{ name: "session", value: "s" }]
-    await p.hooks.auth.loader(p.getAuth)
-    expect((await signIn(p, "hermes")).cookies).toEqual([{ name: "session", value: "s" }])
+    expect(await signIn(p, "hermes")).toMatchObject({ type: "success", source: "hermes", signer: "ducx", access: "token-x" })
   })
 
   test("refuses a source that nothing bills as", async () => {
@@ -251,41 +204,48 @@ describe("sign-in", () => {
   })
 })
 describe("auth.refresh", () => {
-  test("each signed client signs anew; one no newer is a failure, not run again for a while", async () => {
+  test("signs the account's source anew and gives what changed; one no newer is a failure, not run again for a while", async () => {
     const p = await plugin()
     await signIn(p)
     const was = p.stored.auth
     set("token", "token-2")
     set("ts", minute(Date.now()))
     const got = await p.hooks.auth.refresh(structuredClone(was))
-    expect(got).toMatchObject({ active: "ducc", access: "token-2" })
-    expect(got.sources.ducc).toMatchObject({ access: "token-2", expires: Date.parse(minute(Date.now())) + 7 * DAY })
+    expect(got).toMatchObject({ access: "token-2", expires: Date.parse(minute(Date.now())) + 7 * DAY })
+    expect(got).not.toHaveProperty("accountId") // it merges into the account, which keeps its name
     expect(got.refresh).not.toBe(was.refresh)
     expect(JSON.parse(got.header)["x-source-auth-timestamp"]).toBe(minute(Date.now()))
 
     // the client's cache, its auth server down: no newer header → thrown, so magpie sees it
+    const merged = { ...was, ...got }
     const before = runs()
-    await expect(p.hooks.auth.refresh({ ...was, ...got })).rejects.toThrow("no newer")
+    await expect(p.hooks.auth.refresh(merged)).rejects.toThrow("no newer")
     expect(runs()).toBe(before + 1)
-    expect(await p.hooks.auth.refresh({ ...was, ...got })).toBeUndefined()
+    expect(await p.hooks.auth.refresh(merged)).toBeUndefined()
     expect(runs()).toBe(before + 1)
   })
 
-  test("a source that can't sign is kept while another does, and the account renews before the soonest to run out", async () => {
-    const p = await plugin()
-    await signIn(p)
-    await p.hooks.auth.loader(p.getAuth)
+  test("each account is signed through its own source: ducc's can't while ducx's can", async () => {
+    const a = await plugin()
+    const b = await plugin()
+    await signIn(a)
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
-    await signIn(p, "ducx")
-    const was = structuredClone(p.stored.auth)
-    expect(was.expires).toBe(Math.min(was.sources.ducc.expires, was.sources.ducx.expires))
+    await signIn(b, "ducx")
     set("fail", "") // ducc can't sign; ducx still can
     set("ts", minute(Date.now()))
-    const got = await p.hooks.auth.refresh(structuredClone(was))
-    expect(got.sources.ducc).toEqual(was.sources.ducc)
-    expect(got.sources.ducx.expires).toBe(Date.parse(minute(Date.now())) + 7 * DAY)
-    expect(got.expires).toBe(Math.min(got.sources.ducc.expires, got.sources.ducx.expires))
-    expect(got.expires).toBe(was.sources.ducc.expires) // ducc's, the soonest, not the active ducx's
+    await expect(a.hooks.auth.refresh(structuredClone(a.stored.auth))).rejects.toThrow("did not return COMATE_CUSTOM_HEADER")
+    const got = await b.hooks.auth.refresh(structuredClone(b.stored.auth))
+    expect(got).toMatchObject({ access: "token-x", expires: Date.parse(minute(Date.now())) + 7 * DAY })
+  })
+
+  test("a billed-as account renews through its signer, and is still billed as its source", async () => {
+    const p = await plugin()
+    await signIn(p, "hermes")
+    set("token", "token-2")
+    set("ts", minute(Date.now()))
+    const got = await p.hooks.auth.refresh(structuredClone(p.stored.auth))
+    expect(got.access).toBe("token-2")
+    expect(JSON.parse(got.header).source).toBe("hermes")
   })
 
   test("is thrown when nothing could sign, and quiet inside the backoff", async () => {
@@ -294,18 +254,6 @@ describe("auth.refresh", () => {
     set("fail", "")
     await expect(p.hooks.auth.refresh(structuredClone(p.stored.auth))).rejects.toThrow("did not return COMATE_CUSTOM_HEADER")
     expect(await p.hooks.auth.refresh(structuredClone(p.stored.auth))).toBeUndefined()
-  })
-
-  test("renews an account the single-client version saved, into the new shape", async () => {
-    const p = await plugin()
-    await signIn(p)
-    const { sources, active: _a, cookies: _c, ...rest } = p.stored.auth
-    const old = { ...rest, refresh: "ducc:old", source: "ducc", expires: sources.ducc.expires }
-    set("ts", minute(Date.now()))
-    const got = await p.hooks.auth.refresh(old)
-    expect(got).toMatchObject({ type: "oauth", active: "ducc", accountId: "u" })
-    expect(Object.keys(got.sources)).toEqual(["ducc"])
-    expect(got.expires).toBe(Date.parse(minute(Date.now())) + 7 * DAY)
   })
 
   test("leaves an account it didn't sign in alone", async () => {
@@ -325,7 +273,7 @@ describe("auth.usage", () => {
     answer = (req) => (new URL(req.url).pathname === "/api/mine/quota_info" ? Response.json(quota) : Response.json({ ok: true }))
     const u = await p.hooks.auth.usage(p.getAuth)
     expect(u).toMatchObject({
-      user: "u",
+      user: "u - ducc", // the account's own name, not the panel's
       signIn: "kept",
       windows: [{ name: "本月额度已用", used: 50, display: "¥4500 / ¥9000", amount: 4500, limit: 9000, unit: "¥" }],
     })
@@ -400,13 +348,13 @@ describe("auth.usage", () => {
     const p = await plugin()
     p.stored.auth = withCookies
     answer = panel(() => new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } }))
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "expired" })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
   })
 
   test("without cookies it asks to sign in (which opens the browser)", async () => {
     const p = await plugin()
     p.stored.auth = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: "{}", expires: Date.now() + DAY } } }
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("登录"), signIn: "expired" })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("登录"), signIn: "kept" })
   })
 
   test("an account with no sources shows no quota card", async () => {
@@ -419,9 +367,9 @@ describe("auth.usage", () => {
     const p = await plugin()
     p.stored.auth = withCookies
     answer = () => new Response("unauthorized", { status: 401 })
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "expired" })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
     answer = () => Response.json({ code: 401, message: "login required", data: null })
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "expired" })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
   })
 
   test("an error page from a failing panel is an error, not an expired sign-in", async () => {
@@ -435,7 +383,7 @@ describe("auth.usage", () => {
     const p = await plugin()
     p.stored.auth = withCookies
     answer = () => new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } })
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "expired" })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
   })
 })
 
@@ -443,7 +391,7 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
   const realFetch = globalThis.fetch
   afterEach(() => (globalThis.fetch = realFetch))
   const stale = { name: "session", value: "old", domain: "oneapi.baidu-int.com", path: "/" }
-  const account = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: JSON.stringify({ username: "u" }), expires: Date.now() + DAY } }, cookies: [stale] }
+  const account = { type: "oauth", accountId: "u - ducc", source: "ducc", signer: "ducc", access: "t", header: JSON.stringify({ username: "u" }), expires: Date.now() + DAY }
 
   // a panel on a baidu-int.com host whose old session cookie redirects once to mint a new one
   function panel() {
@@ -460,7 +408,8 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
     return asks
   }
 
-  test("saves the new cookie once, and the next ask needs no redirect", async () => {
+  test("keeps the new cookie in the one place, once, and the next ask needs no redirect", async () => {
+    await writeCookies([stale])
     const p = await plugin()
     p.stored.auth = structuredClone(account)
     const asks = panel()
@@ -469,24 +418,69 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
     expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
     // quota_info redirects once; usage_statistics already carries the new cookie
     expect(asks).toEqual(["/api/mine/quota_info session=old", "/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
-    expect(p.stored.saves).toHaveLength(1)
-    expect(p.stored.saves[0].body.cookies).toEqual([{ ...stale, value: "new" }])
-    expect(p.stored.saves[0].body).toMatchObject({ accountId: "u", active: "ducc" })
+    expect(await readCookies()).toEqual([{ ...stale, value: "new" }])
+    expect(p.stored.saves).toHaveLength(0) // the account holds no cookies, so nothing of it changes
 
     asks.length = 0
     await p.hooks.auth.usage(p.getAuth)
     expect(asks).toEqual(["/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
-    expect(p.stored.saves).toHaveLength(1)
   })
 
-  test("a failed save doesn't fail the usage", async () => {
+  test("the quota shows on the account magpie marks preferred only, and the one that becomes it reads the cookies the first re-minted", async () => {
+    await writeCookies([stale])
+    const a = await plugin()
+    const b = await plugin()
+    a.stored.auth = structuredClone(account)
+    b.stored.auth = { ...structuredClone(account), accountId: "u - ducx", source: "ducx", signer: "ducx" }
+    // magpie's own record of the plugin's accounts: 首选 is the one with first: true
+    const marked = (first) => {
+      mkdirSync(join(dir, "xdg", "magpie"), { recursive: true })
+      const row = (user) => ({ agent: "plugin:baidu-oneapi", user, ...(user === first ? { first: true } : {}) })
+      writeFileSync(join(dir, "xdg", "magpie", "logins.json"), JSON.stringify([row("u - ducc"), row("u - ducx"), { agent: "plugin:other", user: "u - ducx", first: true }]))
+    }
+    const asks = panel()
+    marked("u - ducc")
+    expect(await a.hooks.auth.usage(a.getAuth)).toMatchObject({ signIn: "kept" })
+    expect(await b.hooks.auth.usage(b.getAuth)).toEqual({}) // the others have none
+    marked("u - ducx") // 设为首选
+    expect(await a.hooks.auth.usage(a.getAuth)).toEqual({})
+    asks.length = 0
+    const u = await b.hooks.auth.usage(b.getAuth)
+    expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
+    expect(asks).toEqual(["/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
+  })
+
+  test("asks for the sign-in when no cookies are kept", async () => {
+    const p = await plugin()
+    p.stored.auth = structuredClone(account)
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
+  })
+
+  test("the cookies an older version left on its account are kept for every account, and the account saved without them", async () => {
+    const p = await plugin()
+    p.stored.auth = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: account.header, expires: account.expires } }, cookies: [stale], refresh: "r" }
+    panel()
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ signIn: "kept" })
+    expect(await readCookies()).toEqual([{ ...stale, value: "new" }])
+    expect(p.stored.saves[0].body).toMatchObject({ accountId: "u - ducc", source: "ducc", signer: "ducc", refresh: "r" })
+    expect(p.stored.saves[0].body).not.toHaveProperty("cookies")
+    expect(p.stored.saves[0].body).not.toHaveProperty("sources")
+  })
+
+  test("a cookie file it can't write doesn't fail the usage", async () => {
+    await writeCookies([stale])
+    const data = join(dir, "xdg", "magpie", "plugin-work", "baidu-oneapi")
     const p = await plugin()
     p.stored.auth = structuredClone(account)
     panel()
-    const hooks = await (await import(`../index.mjs?copy=save-fails`)).BaiduOneAPIPlugin({ client: { auth: { set: async () => Promise.reject(new Error("disk full")) } } })
-    const u = await hooks.auth.usage(p.getAuth)
-    expect(u).toMatchObject({ signIn: "kept" })
-    expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
+    chmodSync(data, 0o500)
+    try {
+      const u = await p.hooks.auth.usage(p.getAuth)
+      expect(u).toMatchObject({ signIn: "kept" })
+      expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
+    } finally {
+      chmodSync(data, 0o700)
+    }
   })
 })
 
@@ -528,7 +522,7 @@ describe("requests", () => {
   test("carry claude-cli/<sourceVersion> of the header they are signed with", async () => {
     const p = await plugin()
     await signIn(p)
-    p.stored.auth.sources.ducc.header = JSON.stringify({ ...JSON.parse(p.stored.auth.sources.ducc.header), sourceVersion: "2.1.300" })
+    p.stored.auth.header = JSON.stringify({ ...JSON.parse(p.stored.auth.header), sourceVersion: "2.1.300" })
     const o = await p.hooks.auth.loader(p.getAuth)
     expect(o.headers["user-agent"]).toBe("claude-cli/2.1.300 (external, sdk-cli)")
     expect((await post(o)).status).toBe(200)
@@ -538,13 +532,13 @@ describe("requests", () => {
   test("a header past its 7 days is renewed before it is sent, and kept", async () => {
     const p = await plugin()
     await signIn(p)
-    p.stored.auth.sources.ducc.expires = Date.now() - 1000
+    p.stored.auth.expires = Date.now() - 1000
     set("ts", minute(Date.now()))
     const o = await p.hooks.auth.loader(p.getAuth)
     expect((await post(o)).status).toBe(200)
     expect(p.stored.saves).toHaveLength(1)
     expect(p.stored.saves[0].path).toEqual({ id: "baidu-oneapi" })
-    expect(p.stored.saves[0].body).toMatchObject({ type: "oauth", accountId: "u", active: "ducc" })
+    expect(p.stored.saves[0].body).toMatchObject({ type: "oauth", accountId: "u - ducc", source: "ducc" })
     expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
     expect(JSON.parse(seen[0].headers.comate_custom_header)["x-source-auth-timestamp"]).toBe(minute(Date.now()))
   })
@@ -552,7 +546,7 @@ describe("requests", () => {
   test("is refused, never sent, when its header expired and can't be renewed", async () => {
     const p = await plugin()
     await signIn(p)
-    p.stored.auth.sources.ducc.expires = Date.now() - 1000
+    p.stored.auth.expires = Date.now() - 1000
     set("fail", "")
     const o = await p.hooks.auth.loader(p.getAuth)
     const res = await post(o)
@@ -579,140 +573,144 @@ describe("requests", () => {
     expect(p.stored.auth.access).toBe("token-2")
   })
 })
-describe("requests with two clients", () => {
+describe("requests with several accounts", () => {
   const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
-  // ducc and ducx both signed; the account's active source is ducc
+  // an account of ducc and one of ducx, each in a scope of its own, as magpie runs the hooks
   async function both() {
-    const p = await plugin()
-    await signIn(p)
-    await p.hooks.auth.loader(p.getAuth)
+    const a = await plugin()
+    await signIn(a)
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
-    await signIn(p, "ducx")
-    p.stored.auth.active = "ducc"
-    return p
+    const b = await plugin()
+    await signIn(b, "ducx")
+    return [a, b]
   }
 
-  test("an active client that can't renew hands the request to the other client's header, never its expired own", async () => {
-    const p = await both()
-    p.stored.auth.sources.ducc.expires = Date.now() - 1000
+  test("each account sends its own source's token and header, and they are used at the same time", async () => {
+    const [a, b] = await both()
+    const [oa, ob] = [await a.hooks.auth.loader(a.getAuth), await b.hooks.auth.loader(b.getAuth)]
+    const res = await Promise.all([post(oa), post(ob), post(oa), post(ob)])
+    expect(res.map((r) => r.status)).toEqual([200, 200, 200, 200])
+    const by = (key) => seen.filter((r) => r.headers["x-api-key"] === key).map((r) => JSON.parse(r.headers.comate_custom_header).source)
+    expect(by("token-1")).toEqual(["ducc", "ducc"])
+    expect(by("token-x")).toEqual(["ducx", "ducx"])
+  })
+
+  test("an account that can't renew is refused, never sent on another account's header; the other account is unaffected", async () => {
+    const [a, b] = await both()
+    a.stored.auth.expires = Date.now() - 1000
     set("fail", "") // ducc can't sign
-    const o = await p.hooks.auth.loader(p.getAuth)
-    expect((await post(o)).status).toBe(200)
-    expect(seen).toHaveLength(1)
-    expect(seen[0].headers["x-api-key"]).toBe("token-x")
+    const [oa, ob] = [await a.hooks.auth.loader(a.getAuth), await b.hooks.auth.loader(b.getAuth)]
+    const res = await post(oa)
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+    expect(seen).toHaveLength(0)
+    expect((await post(ob)).status).toBe(200)
+    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-x"])
   })
 
-  test("after a 401 it tries the other client's header when the active one can't sign", async () => {
-    const p = await both()
-    const first = p.stored.auth.sources.ducc.header
+  test("a 401 is tried once more with a header signed anew by the account's own source, billed as the same source", async () => {
+    const [a] = await both()
+    const first = a.stored.auth.header
     answer = (_req, h) => (h.comate_custom_header === first ? Response.json({ error: "bad header" }, { status: 401 }) : Response.json({ ok: true }))
-    set("fail", "")
-    set("ts", minute(Date.now())) // ducx signs a newer header
-    const o = await p.hooks.auth.loader(p.getAuth)
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+    const o = await a.hooks.auth.loader(a.getAuth)
     expect((await post(o)).status).toBe(200)
-    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-1", "token-x"])
-  })
-
-  test("the retry through the other client is still billed as the active source the user chose", async () => {
-    const p = await both() // active ducc
-    const first = p.stored.auth.sources.ducc.header
-    answer = (_req, h) => (h.comate_custom_header === first ? Response.json({ error: "bad header" }, { status: 401 }) : Response.json({ ok: true }))
-    set("fail", "") // ducc can't re-sign
-    set("ts", minute(Date.now())) // ducx signs
-    const o = await p.hooks.auth.loader(p.getAuth)
-    expect((await post(o)).status).toBe(200)
-    // the retry carries ducx's token but bills as ducc, not ducx
-    expect(seen[1].headers["x-api-key"]).toBe("token-x")
+    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-1", "token-2"])
     expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
   })
 
-  test("claude-cli is only ducc's: ducx's own header, billed as itself or another source, goes out with codex's User-Agent", async () => {
-    const p = await both() // active ducc
+  test("never resends the header the gateway just turned away, whether the source can't sign or gives it back", async () => {
+    const [a] = await both()
+    answer = () => Response.json({ error: "no" }, { status: 401 })
+    set("fail", "")
+    const o = await a.hooks.auth.loader(a.getAuth)
+    expect((await post(o)).status).toBe(401)
+    expect(seen).toHaveLength(1)
+    rmSync(join(dir, "fail"))
+    set("ts", readFileSync(join(dir, "ts"), "utf8")) // the client's cache: the same header
+    const b = await plugin()
+    b.stored.auth = structuredClone(a.stored.auth)
+    seen.length = 0
+    expect((await post(await b.hooks.auth.loader(b.getAuth))).status).toBe(401)
+    expect(seen).toHaveLength(1)
+  })
+
+  test("claude-cli is only ducc's: ducx's header, billed as itself or another source, goes out with codex's User-Agent", async () => {
+    const [a, b] = await both()
     const claude = "claude-cli/2.1.293 (external, sdk-cli)"
     const codex = "codex_exec/0.168.0 (CentOS 7.0.0; x86_64), originator: codex_exec"
-    const agent = async () => {
+    const agent = async (p) => {
       const o = await p.hooks.auth.loader(p.getAuth)
       seen.length = 0
       await post(o)
       expect(seen[0].headers["user-agent"]).toBe(o.headers["user-agent"])
       return o.headers["user-agent"]
     }
-    expect(await agent()).toBe(claude)
-    p.stored.auth.active = "ducx"
-    expect(await agent()).toBe(codex)
-    const { ducc, ducx } = p.stored.auth.sources
-    p.stored.auth.active = "hermes"
-    p.stored.auth.sources = { ducx }
-    expect(await agent()).toBe(codex)
-    p.stored.auth.sources = { ducc }
-    expect(await agent()).toBe(claude)
-  })
-
-  test("never resends the header the gateway just turned away", async () => {
-    const p = await both()
-    answer = () => Response.json({ error: "no" }, { status: 401 })
-    set("fail", "")
-    process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx") // ducx can't sign either
-    const o = await p.hooks.auth.loader(p.getAuth)
-    expect((await post(o)).status).toBe(401)
-    // ducc's header, then ducx's kept one; neither is sent twice
-    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-1", "token-x"])
+    expect(await agent(a)).toBe(claude)
+    expect(await agent(b)).toBe(codex)
+    // billed as hermes off ducx's header, or ducc's
+    const viaDucx = await plugin()
+    set("fail", "") // ducc can't sign, so hermes is signed through ducx
+    await signIn(viaDucx, "hermes")
+    expect(viaDucx.stored.auth).toMatchObject({ source: "hermes", signer: "ducx" })
+    expect(await agent(viaDucx)).toBe(codex)
+    rmSync(join(dir, "fail"))
+    const viaDucc = await plugin()
+    await signIn(viaDucc, "hermes")
+    expect(viaDucc.stored.auth.signer).toBe("ducc")
+    expect(await agent(viaDucc)).toBe(claude)
   })
 })
 
 describe("generate-* sources (du-generate-auth)", () => {
   const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
   const useScript = () => (process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate())
-
-  test("each source signs its own header as the agent it is named for, without running a client", async () => {
-    useScript()
+  // one account, signed in to source, in a scope of its own
+  const account = async (source) => {
     const p = await plugin()
+    await signIn(p, source)
+    return p
+  }
+
+  test("each source is an account of its own, signing its header as the agent it is named for, without running a client", async () => {
+    useScript()
     const issued = Date.parse(minute(Date.now() - 3600e3))
-    const r = await signIn(p, "generate-ducx")
-    expect(r).toMatchObject({ type: "success", accountId: "u", active: "generate-ducx", access: "gen-ducx" })
-    expect(Object.keys(r.sources)).toEqual(["generate-ducx"])
-    expect(r.sources["generate-ducx"].expires).toBe(issued + 7 * DAY)
-    expect(JSON.parse(r.header)).toMatchObject({ source: "ducx", repo: "" }) // billed as ducx, not "generate-ducx"
-    expect((await signIn(p, "generate-dush")).header).toContain('"source":"dush"')
-    expect((await signIn(p, "generate-ducc")).header).toContain('"source":"ducc"')
+    const x = (await account("generate-ducx")).stored.auth
+    expect(x).toMatchObject({ type: "oauth", accountId: "u - generate-ducx", source: "generate-ducx", signer: "generate-ducx", access: "gen-ducx", expires: issued + 7 * DAY })
+    expect(x).not.toHaveProperty("sources")
+    expect(JSON.parse(x.header)).toMatchObject({ source: "ducx", repo: "" }) // billed as ducx, not "generate-ducx"
+    expect((await account("generate-dush")).stored.auth.header).toContain('"source":"dush"')
+    expect((await account("generate-ducc")).stored.auth.header).toContain('"source":"ducc"')
     expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["gen ducx", "gen dush", "gen ducc"])
   })
 
-  test("is added beside the clients, which still sign as they did", async () => {
+  test("is added beside the clients, whose accounts sign as they did", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p) // ducc, by running it
-    await p.hooks.auth.loader(p.getAuth)
-    const r = await signIn(p, "generate-ducx")
-    expect(Object.keys(r.sources).sort()).toEqual(["ducc", "generate-ducx"])
-    expect(r.sources.ducc.access).toBe("token-1")
-    expect(r).toMatchObject({ active: "generate-ducx", access: "gen-ducx" })
-    expect(generatedRuns()).toEqual(["gen ducx"])
+    const a = await account("ducc") // by running ducc
+    const b = await account("generate-ducc")
+    expect([a.stored.auth.accountId, b.stored.auth.accountId]).toEqual(["u - ducc", "u - generate-ducc"])
+    expect([a.stored.auth.access, b.stored.auth.access]).toEqual(["token-1", "gen-ducc"])
+    expect(generatedRuns()).toEqual(["gen ducc"])
   })
 
-  test("a billed-as source reuses its header with the source overwritten, and runs nothing more", async () => {
+  test("a billed-as source is signed through a client, never through the script", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p, "generate-dush")
-    await p.hooks.auth.loader(p.getAuth)
-    const r = await signIn(p, "hermes")
-    expect(r).toMatchObject({ active: "hermes", access: "gen-dush" })
-    expect(JSON.parse(r.header).source).toBe("hermes")
-    expect(Object.keys(r.sources)).toEqual(["generate-dush"])
-    expect(runs()).toBe(1)
+    const p = await account("hermes")
+    expect(p.stored.auth).toMatchObject({ source: "hermes", signer: "ducc", access: "token-1" })
+    expect(generatedRuns()).toEqual([])
   })
 
   test("a request carries the generated token and header", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p, "generate-dush")
+    const p = await account("generate-dush")
     const o = await p.hooks.auth.loader(p.getAuth)
     expect((await post(o)).status).toBe(200)
     expect(seen[0].headers["x-api-key"]).toBe("gen-dush")
     expect(JSON.parse(seen[0].headers.comate_custom_header)).toMatchObject({ source: "dush", username: "u" })
   })
 
-  test("a failed run says why, and signing in as another source never falls back to it", async () => {
+  test("a failed run says why, and signing in to a billed-as source never falls back to it", async () => {
     useScript()
     const p = await plugin()
     set("fail-gen", "")
@@ -726,30 +724,26 @@ describe("generate-* sources (du-generate-auth)", () => {
 
   test("auth.refresh signs it anew, one no newer being a failure", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p, "generate-ducc")
+    const p = await account("generate-ducc")
     const was = structuredClone(p.stored.auth)
     generated("ducc", { token: "gen-2", ts: minute(Date.now()) })
     const got = await p.hooks.auth.refresh(structuredClone(was))
-    expect(got).toMatchObject({ active: "generate-ducc", access: "gen-2" })
-    expect(got.sources["generate-ducc"].expires).toBe(Date.parse(minute(Date.now())) + 7 * DAY)
+    expect(got).toMatchObject({ access: "gen-2", expires: Date.parse(minute(Date.now())) + 7 * DAY })
     await expect(p.hooks.auth.refresh({ ...was, ...got })).rejects.toThrow("no newer")
   })
 
-  test("when its header can't be renewed, another source's still-good header bills as the agent it names, not as 'generate-ducx'", async () => {
+  test("an account whose script fails is refused, billed as nothing else; the account of another source goes on", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p) // ducc
-    await p.hooks.auth.loader(p.getAuth)
-    await signIn(p, "generate-ducx")
-    p.stored.auth.sources["generate-ducx"].expires = Date.now() - 1000
+    const a = await account("ducc")
+    const x = await account("generate-ducx")
+    x.stored.auth.expires = Date.now() - 1000
     set("fail-gen", "")
-    const o = await p.hooks.auth.loader(p.getAuth)
-    expect((await post(o)).status).toBe(200)
-    expect(seen).toHaveLength(1)
+    const res = await post(await x.hooks.auth.loader(x.getAuth))
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+    expect(seen).toHaveLength(0)
+    expect((await post(await a.hooks.auth.loader(a.getAuth))).status).toBe(200)
     expect(seen[0].headers["x-api-key"]).toBe("token-1")
-    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
-    expect(seen[0].headers["user-agent"]).toBe("claude-cli/2.1.293 (external, sdk-cli)") // the header that signed it, ducc's, sets the User-Agent
   })
 
   const UA = {
@@ -760,10 +754,9 @@ describe("generate-* sources (du-generate-auth)", () => {
 
   test("each agent goes out with the User-Agent its client sends: ducc's claude-cli, ducx's codex, dush's Anthropic SDK", async () => {
     useScript()
-    const p = await plugin()
     for (const [source, ua] of Object.entries(UA)) {
-      const r = await signIn(p, source)
-      expect(r.sources[source]).not.toHaveProperty("agent") // worked out when used, not kept
+      const p = await account(source)
+      expect(p.stored.auth).not.toHaveProperty("agent") // worked out when used, not kept
       const o = await p.hooks.auth.loader(p.getAuth)
       expect(o.headers["user-agent"]).toBe(ua)
       seen.length = 0
@@ -775,25 +768,14 @@ describe("generate-* sources (du-generate-auth)", () => {
   test("ducx's system follows the os of the machine that signed: linux is CentOS, darwin the fixed Mac OS", async () => {
     useScript()
     generated("ducx", { os: "darwin" })
-    const p = await plugin()
-    await signIn(p, "generate-ducx")
+    const p = await account("generate-ducx")
     const o = await p.hooks.auth.loader(p.getAuth)
     expect(o.headers["user-agent"]).toBe("codex_exec/0.168.0 (Mac OS 15.3.1; aarch64), originator: codex_exec")
   })
 
-  test("a billed-as source and the model list keep the User-Agent of the header that signed", async () => {
+  test("the model list carries the User-Agent of the agent that signed", async () => {
     useScript()
-    const p = await plugin()
-    await signIn(p, "generate-ducx")
-    await p.hooks.auth.loader(p.getAuth)
-    const r = await signIn(p, "hermes")
-    expect(JSON.parse(r.header).source).toBe("hermes")
-    const o = await p.hooks.auth.loader(p.getAuth)
-    expect(o.headers["user-agent"]).toBe(UA["generate-ducx"])
-    seen.length = 0
-    await post(o)
-    expect(seen[0].headers["user-agent"]).toBe(UA["generate-ducx"])
-    seen.length = 0
+    const p = await account("generate-ducx")
     answer = () => Response.json({ data: [] })
     await p.hooks.provider.models({ models: {} }, { auth: p.stored.auth })
     expect(seen[0]).toMatchObject({ path: "/v1/models" })
@@ -809,35 +791,76 @@ describe("generate-* sources (du-generate-auth)", () => {
   })
 })
 
-describe("an account the single-client version saved", () => {
-  async function old() {
+describe("an account an older version saved", () => {
+  // the first version kept one source's token and header on the account itself
+  async function v1() {
     const p = await plugin()
-    await signIn(p)
-    const { sources, active: _a, cookies: _c, ...rest } = p.stored.auth
-    p.stored.auth = { ...rest, refresh: "ducc:old", source: "ducc", expires: sources.ducc.expires }
+    const r = await signIn(p)
+    p.stored.auth = { type: "oauth", accountId: "u", refresh: "ducc:old", source: "ducc", access: r.access, header: r.header, expires: r.expires }
     return p
   }
+  // the second kept every signed source, the one billed as, and the quota cookies, in one account
+  async function v2(extra = {}) {
+    const p = await plugin()
+    const r = await signIn(p)
+    const cookies = [{ name: "session", value: "s", domain: "oneapi.baidu-int.com", path: "/" }]
+    p.stored.auth = { type: "oauth", accountId: "u", refresh: "r", active: "ducc", sources: { ducc: { access: r.access, header: r.header, expires: r.expires } }, cookies, ...extra }
+    return p
+  }
+  const post = (o) => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })
 
-  test("still serves requests, with the header it saved", async () => {
-    const p = await old()
+  test("the first still serves requests with the header it saved, and is saved as its source's account", async () => {
+    const p = await v1()
     const o = await p.hooks.auth.loader(p.getAuth)
     expect(o.apiKey).toBe("token-1")
-    expect((await o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })).status).toBe(200)
+    expect((await post(o)).status).toBe(200)
     expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
+    expect(p.stored.auth).toMatchObject({ accountId: "u - ducc", source: "ducc", signer: "ducc", refresh: "ducc:old" })
   })
 
-  test("is renewed through the client when its header ran out, and saved in the new shape", async () => {
-    const p = await old()
+  test("the first is renewed through its client when its header ran out", async () => {
+    const p = await v1()
     p.stored.auth.expires = Date.now() - 1000
     set("ts", minute(Date.now()))
     const o = await p.hooks.auth.loader(p.getAuth)
-    expect((await o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: {}, body: "{}" })).status).toBe(200)
-    expect(p.stored.saves[0].body).toMatchObject({ active: "ducc", sources: { ducc: { access: "token-1" } } })
+    expect((await post(o)).status).toBe(200)
+    expect(p.stored.auth).toMatchObject({ accountId: "u - ducc", source: "ducc", signer: "ducc", access: "token-1" })
+    expect(p.stored.auth.expires).toBe(Date.parse(minute(Date.now())) + 7 * DAY)
+  })
+
+  test("the second keeps its active source as the account, its cookies for every account, and serves requests", async () => {
+    const p = await v2()
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(p.stored.auth).toMatchObject({ accountId: "u - ducc", source: "ducc", signer: "ducc", refresh: "r" })
+    expect(p.stored.auth).not.toHaveProperty("sources")
+    expect(p.stored.auth).not.toHaveProperty("cookies")
+    expect(await readCookies()).toEqual([{ name: "session", value: "s", domain: "oneapi.baidu-int.com", path: "/" }])
+  })
+
+  test("the second billed as another source becomes that source's account, on the client's header", async () => {
+    const p = await v2({ active: "hermes" })
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(p.stored.auth).toMatchObject({ accountId: "u - hermes", source: "hermes", signer: "ducc" })
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("hermes")
+  })
+
+  test("an account named \"<source> · <user>\" by the first of this version is renamed \"<user> - <source>\" when used", async () => {
+    const p = await plugin()
+    await signIn(p, "hermes")
+    p.stored.auth = { ...p.stored.auth, accountId: "hermes · u" }
+    const o = await p.hooks.auth.loader(p.getAuth)
+    expect((await post(o)).status).toBe(200)
+    expect(p.stored.auth).toMatchObject({ accountId: "u - hermes", source: "hermes", signer: "ducc" })
+    p.stored.saves.length = 0
+    await p.hooks.auth.loader(p.getAuth)
+    expect(p.stored.saves).toHaveLength(0) // once
   })
 
   test("asks for the quota sign-in, not for the whole sign-in again", async () => {
-    const p = await old()
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "expired" })
+    const p = await v1()
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
   })
 })
 
@@ -904,3 +927,4 @@ describe("models", () => {
     expect(await p.hooks.provider.models(g, {})).toBe(g.models)
   })
 })
+
