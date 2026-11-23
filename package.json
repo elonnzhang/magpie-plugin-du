@@ -17,8 +17,7 @@
     "README.md"
   ],
   "keywords": [
-    "magpie-plugin",
-    "opencode-plugin"
+    "magpie-plugin"
   ],
   "scripts": {
     "test": "bun test"

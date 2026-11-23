@@ -77,7 +77,7 @@ describe("probe", () => {
     const ducc = client(join(temp(), "ducc"), "ducc", { quick: false })
     const ducx = client(join(temp(), "ducx"), "ducx", { quick: false, token: "ducx-token" })
     expect((await probe("ducc", { env: env({ MAGPIE_DUCC_PATH: ducc }) })).token).toBe("token")
-    expect(runs(ducc)).toEqual([QUICK.join(" "), "--model Claude Haiku 4.5 -p say OK"])
+    expect(runs(ducc)).toEqual([QUICK.join(" "), "--model DeepSeek-V4.1-Flash -p say OK"])
     expect((await probe("ducx", { env: env({ MAGPIE_DUCX_PATH: ducx }) })).token).toBe("ducx-token")
     expect(runs(ducx)).toEqual([QUICK.join(" "), "exec say OK"])
   })
