@@ -142,10 +142,13 @@ magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文�
 - 网关只给 id，所以上下文、输出上限、思考等级和输入类型维护在 `lib/models.mjs` 的
   `MODELS` 表里，每行 `[id, name, context, efforts, input, output]`，按厂商分组，组内新的
   在前。`id` 是网关的写法，`name` 是显示名（如 `Opus 5.5` 显示为 `Claude Opus 5.5`）。
-- 表是 2026-10-11 网关返回的 28 个模型，数值取自 models.dev 里厂商自己的条目（`limit`、
+- 表是 2026-11-26 网关返回的 38 个模型，加上网关已不再列出、仍保留的 Claude Haiku 4.5、
+  Claude Sonnet 4.6 和 Grok-4.5，数值取自 models.dev 里厂商自己的条目（`limit`、
   `modalities.input`、`reasoning_options`）。`efforts` 变成 `variants`；只能开关思考或只给
-  token 预算的模型没有 `efforts`。
-- id 按忽略大小写和符号匹配（`Kimi K2.6` 和 `kimi-k2.6` 是同一行）。表里没有的模型用默认值：
+  token 预算的模型没有 `efforts`。GLM-5.4 和 ERNIE 在 models.dev 里没有厂商自己的条目，分别取自
+  zai-coding-plan 和 openrouter 的 `baidu/`（ERNIE 是 `-intl` 和 `:free` 版，网关的可能不同）。
+- id 先按原样找，找不到再按忽略大小写和符号匹配（`Kimi K2.6` 和 `kimi-k2.6` 是同一行；
+  `gpt-6.1-sol-满血版` 原样命中自己那行，不会落到 `gpt-6.1-sol`）。表里没有的模型用默认值：
   200K 上下文、32K 输出、无 effort、只读文本。网关新增模型时在表里加一行。
 
 ### 用量卡片
@@ -226,8 +229,8 @@ magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文�
 - System One（Decide）不能由插件提供，仍需一个只做 decide 的自定义 provider。
 - 没有 `cost`，Usage 里价格为 0。
 - `lib/models.mjs` 的数值是厂商规格，不是网关实测的限制，网关可能给得更少。`variants` 只写了
-  名字（空对象），未验证 magpie 会把它传成网关认的思考参数。DeepSeek-V4-Flash 和
-  DeepSeek-V4-Flash-Vision-Exp 在 models.dev 里标为 deprecated，但网关仍提供，所以保留。
+  名字（空对象），未验证 magpie 会把它传成网关认的思考参数。DeepSeek-V4-Flash、Gemini 3.7
+  Flash、Kimi K2.6 和 Kimi-K2.7-Code 在 models.dev 里标为 deprecated，但网关仍提供，所以保留。
 - 如果已有内置或自定义的 `baidu-oneapi`，插件的 id 会变成 `baidu-oneapi-plugin`，引用
   `baidu-oneapi/<model>` 的 agent 配置和 `modelEfforts` 需要迁移。
 - 快速探测依赖 launcher 未公开的行为，最好请客户端维护方提供不调用模型的「输出凭据」命令。
