@@ -103,6 +103,17 @@ magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文�
 不执行文件里的内容；环境里已经设了的同名变量优先于 `.env`。缺了地址或 client token 时，脚本说缺哪几个、
 去哪个文件找，插件把这句话带进登录失败的错误里。`.env` 在 `.gitignore` 里，装在别的机器上要自己建。
 
+### 独立取凭证
+
+独立的 `./scripts/du-env <token|header|pair|refresh> [ducc|ducx|dush]` 可供其他客户端取凭证。
+默认版需要 Bash 3.2 及以上和 `jq`，Node.js 版用 `./scripts/du-env.node`。两个版本在 macOS 上使用系统的
+`lockf`，在 Linux 上使用 `util-linux` 的 `flock`，共用缓存和锁，来源都默认是 `ducc`。
+若使用随 dush 安装的 `dush.js`，仍需 Node.js 来运行该客户端。
+
+`token` 和 `header` 读取同一份缓存。需要一次取出两项时，用 `pair` 输出包含 `token` 和 `header` 的 JSON。
+`refresh` 重新签发这一对凭证。缓存文件是 `~/.cache/du-env/credentials.<来源>.json`，权限为 `0600`。
+有效期按签名中的时间戳计算，最多七天。`DU_ENV_HEADER_TTL` 可缩短缓存复用时间，单位为秒，设为 `0` 则每次重新获取。
+
 ### 续期
 
 - 每个账号的 header 有效期是 `x-source-auth-timestamp` 加 7 天，账号的 `expires` 就是它。
@@ -117,6 +128,9 @@ magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文�
 
 - 请求带 `x-api-key`、同一个 token 的 `Authorization: Bearer` 和 `comate_custom_header`，
   模型列表请求也一样。
+- 带有 Magpie 会话 ID 的 `POST /v1/messages` 请求若缺少 `metadata.user_id`，插件会按
+  `user_<hash>_account_<accountUuid>_session_<sessionUuid>` 补写该字段。同一账号和会话跨模型复用标识。
+  调用方已有的 `user_id` 和缓存断点会保留，Magpie 的内部会话头在发送前移除。
 - `User-Agent` 是签这个请求 header 的客户端自己的，`claude-cli` 只给 ducc：
   - ducc：`claude-cli/<sourceVersion> (external, sdk-cli)`。版本取自请求带的签名 header 里的
     `sourceVersion`（现在 ducc 的是 2.1.293），所以两者总是一致，ducc 升级后不用改代码。

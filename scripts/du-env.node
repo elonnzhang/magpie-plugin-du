@@ -1,0 +1,11 @@
+#!/bin/sh
+entry=$0
+while [ -L "$entry" ]; do
+  target=$(readlink "$entry") || exit 1
+  case "$target" in
+    /*) entry=$target ;;
+    *) entry=$(dirname -- "$entry")/$target ;;
+  esac
+done
+root=$(CDPATH='' cd -- "$(dirname -- "$entry")/.." && pwd -P) || exit 1
+exec node "$root/lib/du-env.mjs" "$@"

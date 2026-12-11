@@ -7,7 +7,7 @@ const GATEWAY = [
   "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash", "Gemini 3.8 Flash",
   "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "GLM-5.4",
   "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-满血版",
-  "gpt-6.2-astra", "gpt-6.2-sol", "Grok-4.6", "Grok-4.7", "Kimi K2.6", "Kimi K3", "Kimi-K2.7-Code", "MiniMax-M3",
+  "gpt-6.2-astra", "gpt-6.2-sol", "Grok-4.6", "Grok-4.7", "Kimi K2.6", "Kimi K3", "Kimi-K2.7-Code", "MiniMax-M3", "MiniMax-M4",
   "Opus 4.8", "Opus 5", "Opus 5.5",
 ]
 // gone from the gateway's list, kept in the table

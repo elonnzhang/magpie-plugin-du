@@ -1,0 +1,186 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+usage='usage: du-env <token|header|pair|refresh> [ducc|ducx|dush]'
+command_name=${1:-}
+source_name=${2:-ducc}
+case "$command_name" in
+  -h|--help) printf '%s\n' "$usage"; exit 0 ;;
+  token|header|pair|refresh) ;;
+  *) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
+case "$source_name" in
+  ducc|ducx|dush) ;;
+  *) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
+
+die() { printf 'du-env: %s\n' "$1" >&2; exit 1; }
+cache_dir="$HOME/.cache/du-env"
+cache="$cache_dir/credentials.$source_name.json"
+if [ "$#" -le 2 ]; then
+  mkdir -p "$cache_dir"
+  case "$(uname -s)" in
+    Darwin) exec lockf -k -t 130 "$cache.lock" /bin/bash "$0" "$command_name" "$source_name" --locked ;;
+    Linux) exec flock -x -o -w 130 "$cache.lock" /bin/bash "$0" "$command_name" "$source_name" --locked ;;
+    *) die 'requires macOS or Linux' ;;
+  esac
+fi
+[ "$#" -eq 3 ] && [ "$3" = --locked ] || die "$usage"
+command -v jq >/dev/null || die 'jq is required'
+ttl=${DU_ENV_HEADER_TTL:-604800}
+case "$ttl" in *[!0-9]*) die 'DU_ENV_HEADER_TTL must be a non-negative integer' ;; esac
+
+is_fresh() {
+  jq -e --arg ttl "$1" --argjson now "$(date +%s)" '
+    (.token | type == "string" and length > 0) and
+    ((.header | fromjson | .["x-source-auth-timestamp"]
+      | sub("\\.[0-9]+Z$"; "Z")
+      | sub("T(?<hm>[0-9]{2}:[0-9]{2})Z$"; "T\(.hm):00Z")
+      | fromdateiso8601) as $issued
+      | $issued > 0 and $now < $issued + ([($ttl | tonumber), 604800] | min))
+  ' >/dev/null 2>&1
+}
+
+probe_dir=
+staging_file=
+child_pid=
+stop_child() {
+  if [ -n "$child_pid" ]; then
+    kill -KILL -- "-$child_pid" 2>/dev/null || true
+    wait "$child_pid" 2>/dev/null || true
+    child_pid=
+  fi
+}
+clear_probe() {
+  stop_child
+  if [ -n "$probe_dir" ]; then
+    rm -rf -- "$probe_dir"
+    probe_dir=
+  fi
+}
+cleanup() {
+  clear_probe
+  if [ -n "$staging_file" ]; then rm -f -- "$staging_file"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+normalize='if type == "string" then fromjson else . end | objects | .repo = "" | .branch = "" | .commitId = ""'
+decode_header() {
+  local raw=${1%,} decoded
+  if decoded=$(jq -ce "$normalize" <<< "$raw" 2>/dev/null); then
+    printf '%s\n' "$decoded"
+  else
+    decoded=$(jq -Rer '("\"" + . + "\"") | fromjson' <<< "$raw" 2>/dev/null) || return 1
+    jq -ce "$normalize" <<< "$decoded" 2>/dev/null
+  fi
+}
+
+# Bash job control creates a process group for the background signer even
+# without a terminal. The private FIFO bounds reads without GNU utilities.
+capture() {
+  local mode=$1 line remaining status deadline fifo
+  shift
+  probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/du-env-probe.XXXXXXXX") || die 'could not create a private probe directory'
+  fifo="$probe_dir/output"
+  mkfifo "$fifo" || die 'could not create a private output pipe'
+  (
+    cd -- "$probe_dir" || exit 1
+    if [ "$mode" = debug ]; then exec "$@" 2>&1; fi
+    exec "$@" 2>/dev/null
+  ) </dev/null >"$fifo" &
+  child_pid=$!
+  deadline=$((SECONDS + 60))
+  local raw='' token='' header=''
+  while :; do
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || break
+    line=
+    status=0
+    IFS= read -r -t "$remaining" line || status=$?
+    if [ "$mode" = debug ]; then
+      line=${line%$'\r'}
+      case "$line" in
+        *'Setting DUCC_AUTH_TOKEN environment variable to '*) token=${line##*Setting DUCC_AUTH_TOKEN environment variable to } ;;
+        *'ONEAPI_AUTH_TOKEN: '*) token=${line##*ONEAPI_AUTH_TOKEN: } ;;
+        *'comate_custom_header:'*) header=$(decode_header "${line#*comate_custom_header:}") || header= ;;
+        *'COMATE_CUSTOM_HEADER: '*) header=$(decode_header "${line#*COMATE_CUSTOM_HEADER: }") || header= ;;
+      esac
+      if [ "$status" -le 1 ] && [ -n "$token" ] && [ -n "$header" ]; then
+        printf '%s\n%s\n' "$token" "$header" | jq -Rsc 'split("\n") | {token: .[0], header: .[1]}'
+        return
+      fi
+    else
+      raw+="$line"$'\n'
+      if [ "$status" -eq 1 ]; then
+        wait "$child_pid" || return 1
+        child_pid=
+        jq -ce "{token: .modelToken, header: (.header | $normalize | tojson)}" <<< "$raw" 2>/dev/null
+        return
+      fi
+    fi
+    [ "$status" -eq 0 ] || break
+  done < "$fifo"
+  return 1
+}
+
+sign_pair() {
+  local bin path
+  set -m
+  unset DUCC_AUTH_TOKEN ONEAPI_AUTH_TOKEN COMATE_CUSTOM_HEADER COMATE_AUTH_TOKEN DUCC_SESSION_KEY \
+    BAIDU_CC_PLATFORM_TOKEN CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR
+  case "$source_name" in
+    dush)
+      if command -v dush >/dev/null; then capture bootstrap dush bootstrap; return; fi
+      path="$HOME/.comate/.dush/plugin/node_modules/@baidu/dush/bin/dush.js"
+      [ -f "$path" ] && command -v node >/dev/null || die 'dush is not installed'
+      capture bootstrap node "$path" bootstrap
+      return ;;
+    ducc)
+      path=${MAGPIE_DUCC_PATH:-}
+      bin="$HOME/.comate/baidu-cc/bin/ducc"
+      args=(--model DeepSeek-V4.1-Flash -p 'say OK') ;;
+    ducx)
+      path=${MAGPIE_DUCX_PATH:-}
+      bin="$HOME/.comate/.baidu-cx/baidu-cx/bin/ducx"
+      args=(exec 'say OK') ;;
+  esac
+  if [ -z "$path" ]; then
+    path=$(command -v "$source_name") || path=$bin
+  else
+    case "$path" in
+      \~/*) path="$HOME/${path#\~/}" ;;
+      */*) ;;
+      *) path=$(command -v "$path") || die "$source_name is not installed" ;;
+    esac
+  fi
+  [ -x "$path" ] || die "$source_name is not installed"
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  export BAIDU_CC_DEBUG=1 DISABLE_BAIDU_CLAUDE_UPDATE=1 DISABLE_BAIDU_CODEX_UPDATE=1 DISABLE_DUCX_CLI_UPDATE=1
+  export HTTPS_PROXY='' HTTP_PROXY='' ALL_PROXY='' https_proxy='' http_proxy='' all_proxy=''
+  if capture debug "$path" --magpie-credential-probe; then return; fi
+  clear_probe
+  capture debug "$path" "${args[@]}"
+}
+
+pair=
+if [ "$command_name" != refresh ] && [ -s "$cache" ] && is_fresh "$ttl" < "$cache"; then
+  pair=$(cat "$cache")
+else
+  # EXIT traps are not inherited by command substitutions. Install one in the
+  # signer process so the probe directory and process group are always cleaned.
+  pair=$(trap cleanup EXIT; sign_pair) || die "$source_name did not return credentials"
+  is_fresh 604800 <<< "$pair" || die "$source_name did not return a valid, unexpired signed credential pair"
+  staging_file=$(mktemp "$cache_dir/.credentials.$source_name.XXXXXXXX")
+  printf '%s\n' "$pair" > "$staging_file"
+  mv -f -- "$staging_file" "$cache"
+  staging_file=
+fi
+
+case "$command_name" in
+  token) jq -r '.token' <<< "$pair" ;;
+  header) jq -r '.header' <<< "$pair" ;;
+  pair) printf '%s\n' "$pair" ;;
+esac

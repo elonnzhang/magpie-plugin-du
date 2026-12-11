@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs"
 import { readCookies, writeCookies } from "./lib/cookies.mjs"
 import { GENERATED, generate } from "./lib/generate.mjs"
 import { fieldOf } from "./lib/header.mjs"
+import { messageSessionBody, SESSION_HEADER } from "./lib/message-session.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
 import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
@@ -214,10 +215,21 @@ function refusal(message) {
 async function send(state, client, getAuth, input, init = {}) {
   let auth = await current(client, getAuth)
   if (auth?.type !== "oauth" || !auth.signer || !auth.access || !auth.header) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
+  const request = input instanceof Request ? input : undefined
+  const headers = new Headers(init.headers ?? request?.headers)
+  const session = headers.get(SESSION_HEADER)?.trim()
+  headers.delete(SESSION_HEADER)
+  const method = init.method ?? request?.method ?? "GET"
+  const url = request?.url ?? String(input)
+  const withSession = session && method.toUpperCase() === "POST" &&
+    /\/messages\/?$/.test(url.split(/[?#]/, 1)[0]) && !headers.has("content-encoding")
+  const body = withSession && init.body == null && request?.body ? await request.clone().arrayBuffer() : init.body
   const go = (cur) => {
-    const headers = new Headers(init.headers)
-    for (const [k, v] of Object.entries(credentials(cur))) headers.set(k, v)
-    return fetch(input, { ...init, headers })
+    const outgoingHeaders = new Headers(headers)
+    const outgoingBody = withSession ? messageSessionBody(body, session, cur.accountId ?? cur.source) : body
+    if (outgoingBody !== body) outgoingHeaders.delete("content-length")
+    for (const [k, v] of Object.entries(credentials(cur))) outgoingHeaders.set(k, v)
+    return fetch(input, { ...init, body: outgoingBody, headers: outgoingHeaders })
   }
   if (expiredCred(auth)) {
     try {
@@ -342,6 +354,12 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         npm: NPM,
         api: baseURL(),
         models: Object.fromEntries(MODELS.map(([id]) => [id, configModel(id)])),
+      }
+    },
+    async "chat.headers"(input, output) {
+      const id = (input.model?.providerID ?? input.provider?.info?.id)?.split("#", 1)[0]
+      if ((id === PROVIDER || id === `${PROVIDER}-plugin`) && input.sessionID) {
+        output.headers[SESSION_HEADER] = input.sessionID
       }
     },
     auth: {

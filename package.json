@@ -11,6 +11,8 @@
   "files": [
     "index.mjs",
     "lib",
+    "scripts/du-env",
+    "scripts/du-env.node",
     "scripts/du-generate-auth",
     ".env.example",
     "icon.svg",

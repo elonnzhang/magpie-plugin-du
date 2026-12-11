@@ -485,6 +485,89 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
 })
 
 describe("requests", () => {
+  test("inserting session metadata preserves the original JSON numbers and escapes", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const payload = String.raw`{ "model": "Opus 5.5", "messages": [{"role":"assistant","content":[{"type":"tool_use","input":{"order_id":9007199254740993,"metadata":{"user_id":"nested"}}}]}] }`
+    const bodies = [
+      payload,
+      payload.replace(/}$/, String.raw`, "\u006detadata" : { "count": 9007199254740993 } }`),
+      payload.replace(/}$/, ', "metadata" : null }'),
+    ]
+    for (const body of bodies) {
+      await o.fetch(`${o.baseURL}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-magpie-session": "one" },
+        body,
+      })
+    }
+    const field = /"user_id":"user_[^"]+"/
+    expect(seen[0].body.replace(new RegExp(`,"metadata":\\{${field.source}\\}`), "")).toBe(bodies[0])
+    expect(seen[1].body.replace(new RegExp(`${field.source},`), "")).toBe(bodies[1])
+    expect(seen[2].body.replace(new RegExp(`\\{${field.source}\\}`), "null")).toBe(bodies[2])
+  })
+
+  test("Neon uses the same session ID as Opus and keeps cache markers and caller metadata", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const system = [{ type: "text", text: "prefix", cache_control: { type: "ephemeral" } }]
+    const body = JSON.stringify({ model: "Gemini 4 Neon", system, metadata: { other: "keep" } })
+    const explicit = body.replace('"other":"keep"', '"user_id":"caller-owned"')
+    const send = (body, session) => o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(session ? { "x-magpie-session": session } : {}) },
+      body,
+    })
+    await send(body, "one")
+    await send(new TextEncoder().encode(body), "one")
+    await send(body, "two")
+    await send(body)
+    await send(explicit, "one")
+    await send(JSON.stringify({ model: "Opus 5.5" }), "one")
+    const [first, repeat, another, missing, supplied, opus] = seen
+    const sent = JSON.parse(first.body)
+    const id = JSON.parse(opus.body).metadata.user_id
+    expect(sent.system).toEqual(system)
+    expect(sent.metadata).toEqual({ other: "keep", user_id: id })
+    expect(JSON.parse(repeat.body).metadata.user_id).toBe(id)
+    expect(JSON.parse(another.body).metadata.user_id).not.toBe(id)
+    expect(missing.body).toBe(body)
+    expect(supplied.body).toBe(explicit)
+    expect(seen.every((r) => !("x-magpie-session" in r.headers))).toBe(true)
+  })
+
+  test("Opus gets a stable session ID from the Magpie hook and keeps caller metadata", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const body = JSON.stringify({ model: "Opus 5.5", messages: [{ role: "user", content: "test" }], metadata: { other: "keep" } })
+    const send = async (providerID, sessionID) => {
+      const output = { headers: { "content-type": "application/json" } }
+      await p.hooks["chat.headers"]({ model: { providerID }, sessionID }, output)
+      return o.fetch(new Request(`${o.baseURL}/messages?beta=true`, { method: "POST", headers: output.headers, body }))
+    }
+    const first = p.stored.auth.header
+    answer = (_req, headers) => new Response(null, { status: headers.comate_custom_header === first ? 401 : 200 })
+    set("ts", minute(Date.now()))
+    expect((await send("baidu-oneapi", "one")).status).toBe(200)
+    await send("baidu-oneapi-plugin#account", "one")
+    await send("baidu-oneapi", "two")
+    await send("baidu-oneapi", "")
+    await send("other-provider", "one")
+
+    const [initial, retried, alias, next, missing, other] = seen.map((r) => JSON.parse(r.body))
+    const id = initial.metadata.user_id
+    expect(id).toMatch(/^user_[0-9a-f]{16}_account_[0-9a-f-]{36}_session_[0-9a-f-]{36}$/)
+    expect(initial).toEqual({ ...JSON.parse(body), metadata: { other: "keep", user_id: id } })
+    expect([retried, alias].map((r) => r.metadata.user_id)).toEqual([id, id])
+    expect(next.metadata.user_id.split("_session_")[0]).toBe(id.split("_session_")[0])
+    expect(next.metadata.user_id).not.toBe(id)
+    expect([missing, other]).toEqual([JSON.parse(body), JSON.parse(body)])
+    expect(seen.every((r) => !("x-magpie-session" in r.headers))).toBe(true)
+  })
+
   test("carry the token both ways and the header, over what the gateway set", async () => {
     const p = await plugin()
     await signIn(p)
