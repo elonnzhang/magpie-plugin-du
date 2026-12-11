@@ -113,5 +113,10 @@ describe("clientUA", () => {
     expect(clientUA(JSON.stringify({ source: "hermes", sourceVersion: "2.1.293" }), "dush")).toBe("Anthropic/JS 0.91.1")
     expect(clientUA(JSON.stringify({ source: "ducc", sourceVersion: "2.1.76" }), "ducc")).toBe("claude-cli/2.1.76 (external, sdk-cli)")
     expect(clientUA(undefined, "ducc")).toBe(CLIENT_UA)
+    // dupi is pi: pi's own version, never the dupi agent version the header names;
+    // its platform follows the header's os, anything else or none being linux
+    expect(clientUA(JSON.stringify({ source: "dupi", sourceVersion: "11.7.0", os: "linux" }), "dupi")).toBe("pi/1.7.0 (linux; node/v22.23.4; x64)")
+    expect(clientUA(JSON.stringify({ source: "dupi", sourceVersion: "11.7.0", os: "darwin" }), "dupi")).toBe("pi/1.7.0 (darwin; node/v22.23.4; arm64)")
+    for (const header of [JSON.stringify({ source: "dupi" }), JSON.stringify({ os: "windows" }), "not json", undefined]) expect(clientUA(header, "dupi")).toBe("pi/1.7.0 (linux; node/v22.23.4; x64)")
   })
 })
