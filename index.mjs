@@ -76,6 +76,12 @@ const NO_USERNAME = "me"
 // credOf is one signing's credentials, kept with its own 7-day expiry.
 const credOf = (cred) => ({ access: cred.token, header: cred.header, expires: (cred.issued || Date.now()) + HEADER_TTL })
 
+// isAccount is whether auth is an account of this version: one with a signer to
+// renew it, which is all the quota and a renewal need.
+const isAccount = (auth) => auth?.type === "oauth" && !!auth.signer
+// canSend is whether a request can go out on the account: it also holds a token and a header.
+const canSend = (auth) => isAccount(auth) && !!auth.access && !!auth.header
+
 const expiredCred = (cred) => !(Number(cred?.expires) > Date.now())
 const issuedOfCred = (cred) => Number(cred?.expires) - HEADER_TTL || 0
 
@@ -214,7 +220,7 @@ function refusal(message) {
 // the header signed anew.
 async function send(state, client, getAuth, input, init = {}) {
   let auth = await current(client, getAuth)
-  if (auth?.type !== "oauth" || !auth.signer || !auth.access || !auth.header) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
+  if (!canSend(auth)) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
   const request = input instanceof Request ? input : undefined
   const headers = new Headers(init.headers ?? request?.headers)
   const session = headers.get(SESSION_HEADER)?.trim()
@@ -240,6 +246,9 @@ async function send(state, client, getAuth, input, init = {}) {
   }
   const res = await go(auth)
   if (res.status !== 401 && res.status !== 403) return res
+  // a header signed this minute has no newer one to give way to (its timestamp is
+  // to the minute): signing again would only fail and set the source's backoff
+  if (issuedOfCred(auth) >= Date.now() - (Date.now() % 60e3)) return res
   // turned away: signed anew, and sent once more unless that is the very header
   // the gateway just refused (the client's cache, its auth server being down)
   let next
@@ -369,7 +378,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       // runs once for each account, with its own getAuth
       async loader(getAuth) {
         const auth = await current(client, getAuth)
-        if (auth?.type !== "oauth" || !auth.signer || !auth.access || !auth.header) return {}
+        if (!canSend(auth)) return {}
         return {
           baseURL: baseURL(),
           apiKey: auth.access,
@@ -385,7 +394,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       // 额度查询 captures them through the browser.
       async usage(getAuth) {
         const auth = await current(client, getAuth)
-        if (auth?.type !== "oauth" || !auth.signer) return {}
+        if (!isAccount(auth)) return {}
         // the quota is the user's, the same on every account: shown on the one magpie
         // marks preferred (lib/preferred.mjs), the others have none
         if (!(await isPreferred(PROVIDER, auth.accountId))) return {}
@@ -423,7 +432,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       // left quiet; any other failure is thrown, so magpie sees it.
       async refresh(stored) {
         const auth = upgraded(stored)
-        if (auth?.type !== "oauth" || !auth.signer) return undefined
+        if (!isAccount(auth)) return undefined
         let cred
         try {
           cred = await signSource(state, auth.signer, issuedOfCred(auth))
@@ -440,7 +449,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       // runs once for each account, with its own login
       async models(provider, { auth } = {}) {
         const acc = upgraded(auth)
-        if (acc?.type !== "oauth" || !acc.signer || !acc.access || !acc.header) return provider.models
+        if (!canSend(acc)) return provider.models
         let list
         try {
           const res = await fetch(`${baseURL()}/models`, { headers: { ...credentials(acc), "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(10_000) })

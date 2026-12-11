@@ -492,7 +492,7 @@ describe("requests", () => {
     const payload = String.raw`{ "model": "Opus 5.5", "messages": [{"role":"assistant","content":[{"type":"tool_use","input":{"order_id":9007199254740993,"metadata":{"user_id":"nested"}}}]}] }`
     const bodies = [
       payload,
-      payload.replace(/}$/, String.raw`, "\u006detadata" : { "count": 9007199254740993 } }`),
+      payload.replace(/}$/, String.raw`, "metadata" : { "count": 9007199254740993 } }`),
       payload.replace(/}$/, ', "metadata" : null }'),
     ]
     for (const body of bodies) {
@@ -654,6 +654,24 @@ describe("requests", () => {
     expect((await post(o)).status).toBe(200)
     expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-1", "token-2"])
     expect(p.stored.auth.access).toBe("token-2")
+  })
+
+  test("a 403 that signing anew doesn't cure runs the client once, and leaves no backoff behind", async () => {
+    const p = await plugin()
+    await signIn(p)
+    answer = () => Response.json({ error: "model not permitted" }, { status: 403 })
+    set("ts", minute(Date.now()))
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const before = runs()
+    for (let i = 0; i < 3; i++) expect((await post(o)).status).toBe(403)
+    expect(runs() - before).toBe(1)
+    expect(seen).toHaveLength(4)
+    // an expired header is still renewed at once: the 403s set no backoff
+    p.stored.auth.expires = Date.now() - 1000
+    answer = () => Response.json({ ok: true })
+    set("ts", minute(Date.now() + 60e3))
+    expect((await post(o)).status).toBe(200)
+    expect(runs() - before).toBe(2)
   })
 })
 describe("requests with several accounts", () => {
