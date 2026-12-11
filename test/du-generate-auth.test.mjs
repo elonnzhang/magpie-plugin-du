@@ -60,6 +60,16 @@ describe("du-generate-auth reads its addresses and tokens from .env", () => {
     expect(seen[1]).toMatchObject({ method: "POST", path: "/api/rest/v1/source-auth/ducx/generate", client: "ct-prod", key: "mt-1" })
   })
 
+  it("signs as dupi, at 11.7.0 unless DU_VERSION says otherwise", async () => {
+    const r = await run(["json", "dupi"], { DU_ENV_FILE: envFile(good()) })
+    expect(r).toMatchObject({ status: 0, stderr: "" })
+    expect(JSON.parse(JSON.parse(r.stdout).header)).toMatchObject({ source: "dupi", sourceVersion: "11.7.0", agentId: "dupi:user:u" })
+    expect(seen[0]).toMatchObject({ path: "/api/rest/v1/jwt/model", query: { agent: "dupi", version: "11.7.0" } })
+    expect(seen[1]).toMatchObject({ method: "POST", path: "/api/rest/v1/source-auth/dupi/generate" })
+    const pinned = await run(["header", "dupi"], { DU_ENV_FILE: envFile(good()), DU_VERSION: "1.7.0" })
+    expect(JSON.parse(pinned.stdout)).toMatchObject({ source: "dupi", sourceVersion: "1.7.0" })
+  })
+
   it("is the .env one folder above the script when DU_ENV_FILE is not set", async () => {
     mkdirSync(join(dir, "plugin", "scripts"), { recursive: true })
     copyFileSync(SCRIPT, join(dir, "plugin", "scripts", "du-generate-auth"))

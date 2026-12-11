@@ -1,6 +1,6 @@
 #!/bin/bash
-# 直连 BCC 授权接口生成 OneAPI 凭证，不依赖 ducc / ducx / dush CLI.
-# 用法: du-generate-auth <token|header|json> [ducc|ducx|dush]，来源缺省为 ducc。
+# 直连 BCC 授权接口生成 OneAPI 凭证，不依赖 ducc / ducx / dush / dupi CLI.
+# 用法: du-generate-auth <token|header|json> [ducc|ducx|dush|dupi]，来源缺省为 ducc。
 # 流程（C 端个人登录）：
 #   1. 读 ~/.comate/login-user/<用户> 里的 Bearer-<JWT> 当 accessToken
 #   2. GET  {auth}/api/rest/v1/jwt/model?accessToken=..&agent=.. → modelToken
@@ -46,7 +46,7 @@ fi
 LOGIN_DIR="${LOGIN_DIR:-$HOME/.comate/login-user}"
 
 usage() {
-  echo "usage: du-generate-auth <token|header|json> [ducc|ducx|dush]" >&2
+  echo "usage: du-generate-auth <token|header|json> [ducc|ducx|dush|dupi]" >&2
   exit 2
 }
 
@@ -62,6 +62,7 @@ case "$agent" in
   ducc) agent_version="${DU_VERSION:-2.1.76}" ;;
   ducx) agent_version="${DU_VERSION:-10.168.0.1}" ;;
   dush) agent_version="${DU_VERSION:-0.1.1-rc.3}" ;;
+  dupi) agent_version="${DU_VERSION:-11.7.0}" ;;
   *) usage ;;
 esac
 
