@@ -40,6 +40,12 @@ describe("specOf", () => {
     expect(specOf("Brand-New 1")).toEqual({ id: "Brand-New 1", name: "Brand-New 1", context: 200_000, output: 32_000, efforts: [], input: ["text"] })
   })
 
+  test("MiniMax-M4's output is the gateway's limit, under the 512000 its maker lists", () => {
+    expect(specOf("MiniMax-M4")).toMatchObject({ context: 1_000_000, output: 262_144 })
+    expect(configModel("MiniMax-M4").limit).toEqual({ context: 1_000_000, output: 262_144 })
+    expect(specOf("MiniMax-M3").output).toBe(512_000)
+  })
+
   test("Fable 5.2 and gpt-6.2 have the limits, efforts and inputs their makers list, found by the gateway's id", () => {
     const efforts = ["low", "medium", "high", "xhigh", "max"]
     const input = ["text", "image", "pdf"]
