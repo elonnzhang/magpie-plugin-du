@@ -13,6 +13,7 @@
     "lib",
     "scripts/du-env",
     "scripts/du-env.node",
+    "scripts/du-env.mjs",
     "scripts/du-generate-auth",
     ".env.example",
     "icon.svg",

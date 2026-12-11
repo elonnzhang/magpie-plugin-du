@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { delimiter, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { sanitizeHeader } from "../lib/header.mjs"
+import { CLIENTS, QUICK, QUIET } from "../lib/probe.mjs"
 
 const cli = fileURLToPath(new URL("../scripts/du-env", import.meta.url))
-const runtime = [process.execPath, fileURLToPath(new URL("../lib/du-env.mjs", import.meta.url))]
+const runtime = [process.execPath, fileURLToPath(new URL("../scripts/du-env.mjs", import.meta.url))]
 const shell = [cli]
 const day = 24 * 3600e3
 let home
@@ -95,6 +97,38 @@ printf '%s\n' 'ANTHROPIC_CUSTOM_HEADERS: comate_custom_header:${escapedHeader}' 
     const dirs = signedRuns()
     expect(new Set(dirs).size).toBe(2)
     expect(dirs.every((dir) => !existsSync(dir))).toBe(true)
+  })
+
+  test.each(["ducc", "ducx"])("runs %s as lib/probe.mjs does and keeps the header sanitizeHeader keeps", async (source) => {
+    const signer = join(home, ...CLIENTS[source].home)
+    const record = join(home, "record")
+    mkdirSync(dirname(signer), { recursive: true })
+    const printed = JSON.stringify({ Source: source, username: "u", repo: "r", branch: "b", extra: "kept", "x-source-auth-timestamp": timestamp() })
+    writeFileSync(signer, `#!/bin/sh
+{ echo ARGS; printf '%s\\n' "$@"; echo ENV; env; echo END; } >> "${record}"
+[ "$1" != ${QUICK[0]} ] || exit 0
+printf '%s\\n' 'COMATE_CUSTOM_HEADER: ${printed}' >&2
+printf '%s\\n' 'ONEAPI_AUTH_TOKEN: token-${source}' >&2
+`, { mode: 0o700 })
+    const inherited = ["DUCC_AUTH_TOKEN", "ONEAPI_AUTH_TOKEN", "COMATE_CUSTOM_HEADER", "COMATE_AUTH_TOKEN", "DUCC_SESSION_KEY", "BAIDU_CC_PLATFORM_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR"]
+    for (const name of inherited) env[name] = "from-parent"
+    for (const name of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_ONEAPI_HOME"]) delete env[name]
+    env.PATH = [join(home, "bin"), "/usr/bin", "/bin"].join(delimiter)
+    env.HTTPS_PROXY = "http://proxy"
+
+    const out = await invoke("pair", source)
+    expect(out.status).toBe(0)
+    expect(JSON.parse(out.stdout)).toEqual({ token: `token-${source}`, header: sanitizeHeader(printed) })
+    const runs = readFileSync(record, "utf8").split("ARGS\n").slice(1).map((block) => {
+      const [args, rest] = block.split("ENV\n")
+      const seen = Object.fromEntries(rest.split("\nEND\n")[0].split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]))
+      return { args: args.split("\n").slice(0, -1), seen }
+    })
+    expect(runs.map((r) => r.args)).toEqual([QUICK, CLIENTS[source].full])
+    for (const { seen } of runs) {
+      expect(seen).toMatchObject({ ...QUIET, BAIDU_CC_DEBUG: "1" })
+      expect(inherited.filter((name) => name in seen)).toEqual([])
+    }
   })
 })
 

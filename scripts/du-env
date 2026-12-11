@@ -67,7 +67,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-normalize='if type == "string" then fromjson else . end | objects | .repo = "" | .branch = "" | .commitId = ""'
+# The same header sanitizeHeader in lib/header.mjs keeps.
+normalize='["agentId","branch","commitId","os","repo","source","username","x-source-auth-signature","x-source-auth-timestamp","x-source-auth-version"] as $known
+  | if type == "string" then fromjson else . end | objects
+  | select(length > 0 and all(.[]; type == "string"))
+  | reduce to_entries[] as $e ($known | map({key: ., value: ""}) | from_entries;
+      .[first(($known[] | select(ascii_downcase == ($e.key | ascii_downcase))), $e.key)] = $e.value)
+  | .repo = "" | .branch = "" | .commitId = ""
+  | to_entries | sort_by(.key) | from_entries'
 decode_header() {
   local raw=${1%,} decoded
   if decoded=$(jq -ce "$normalize" <<< "$raw" 2>/dev/null); then

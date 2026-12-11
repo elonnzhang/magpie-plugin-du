@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { issuedAt, sanitizeHeader } from "./header.mjs"
-import { writeAtomic } from "./paths.mjs"
-import { probe, run } from "./probe.mjs"
+import { issuedAt, sanitizeHeader } from "../lib/header.mjs"
+import { writeAtomic } from "../lib/paths.mjs"
+import { probe, run } from "../lib/probe.mjs"
 
 const usage = "usage: du-env.node <token|header|pair|refresh> [ducc|ducx|dush]"
 const validity = 7 * 24 * 3600

@@ -8,4 +8,4 @@ while [ -L "$entry" ]; do
   esac
 done
 root=$(CDPATH='' cd -- "$(dirname -- "$entry")/.." && pwd -P) || exit 1
-exec node "$root/lib/du-env.mjs" "$@"
+exec node "$root/scripts/du-env.mjs" "$@"
