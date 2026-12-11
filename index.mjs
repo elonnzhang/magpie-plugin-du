@@ -20,7 +20,7 @@ import { messageSessionBody, SESSION_HEADER } from "./lib/message-session.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
 import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
-import { captureCookies, dayRange, fetchQuota, fetchUsageStats, gatewayBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
+import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
 import { clientUA } from "./lib/user-agent.mjs"
 
 // provider is the plugin's name, the one magpie uses to find it in its
@@ -318,7 +318,7 @@ async function signAny(state) {
 // (ducx's when ducc can't sign), its header's source set to it.
 const labelOf = (source) => (GENERATED[source] ? `gen/${agentOf(source)} → ${agentOf(source)}` : REAL.includes(source) ? `${source} → ${source}` : `${PREFER[0]} → ${source}`)
 // signIn is the sign-in for Baidu OneAPI. Its select asks which source the new
-// account is for, or 额度查询 to read the quota. A source with a signer of its
+// account is for, or 额度查询 to read the spend. A source with a signer of its
 // own (ducc, ducx, generate-*) runs it; any other is signed through the first
 // client that can, its header's source set to the one chosen. Each makes the
 // account of that source, replacing the one it had and leaving the others.
@@ -342,7 +342,7 @@ function signIn(state) {
       return {
         url: "",
         instructions: quota
-          ? "打开浏览器登录(统一认证)以读取本月额度…"
+          ? "打开浏览器登录(统一认证)以读取今日、本周和各客户端的用量…"
           : GENERATED[choice]
             ? `用 du-generate-auth 取 ${GENERATED[choice]} 的 header,计费记为 ${GENERATED[choice]}…`
             : `读取 ${REAL.includes(choice) ? choice : "ducc/ducx"} 的 header,计费记为 ${choice}…`,
@@ -410,39 +410,43 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
           fetch: (input, init) => send(state, client, getAuth, input, init),
         }
       },
-      // magpie's own hook, run for each account: the user's monthly quota. It
-      // reads /api/mine/quota_info with the cookies the 额度查询 sign-in
-      // captured — they re-mint a session on their own (lib/quota.mjs) and are
-      // the same for every account (lib/cookies.mjs). Without cookies, or once
-      // they no longer sign in, it asks magpie for a new sign-in, where picking
-      // 额度查询 captures them through the browser.
+      // magpie's own hook, run for each account: the user's monthly quota, from
+      // the open API by the header's username, no sign-in needed. Today's and
+      // the week's spend and each client's come only with the cookies the
+      // 额度查询 sign-in captured — they re-mint a session on their own
+      // (lib/quota.mjs) and are the same for every account (lib/cookies.mjs) —
+      // and without them, or once they no longer sign in, the card is the
+      // month's quota alone. A header with no username leaves the quota to the
+      // cookies too, so then it asks magpie for that sign-in.
       async usage(getAuth) {
         const auth = await current(client, getAuth)
         if (!isAccount(auth)) return {}
         // the quota is the user's, the same on every account: shown on the one magpie
         // marks preferred (lib/preferred.mjs), the others have none
         if (!(await isPreferred(PROVIDER, auth.accountId))) return {}
+        const username = fieldOf(auth.header, "username")
         // a missing or lapsed quota login is the quota's trouble, not the account's:
         // its token is fine, and magpie stops asking an account it was told is signed out
         const kept = await readCookies()
-        if (!kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
+        if (!username && !kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
         try {
           // each ask goes on from the cookies the one before left: the SSO
           // re-mints the session on a redirect only once
           let jar = kept
           const onJar = (grown) => (jar = grown)
-          // the panel keys the quota by username; with none in the header ask by
-          // cookie alone, which the SSO ties to the signed-in user
-          const username = fieldOf(auth.header, "username")
-          const data = await fetchQuota(jar, { username, onJar })
+          // with no username ask the panel by cookie alone, which the SSO ties
+          // to the signed-in user
+          const data = username ? await fetchMonthQuota({ username, token: auth.access }) : await fetchQuota(jar, { onJar })
           // today, the week and the month by model come from one ask of the
           // statistics; failing, they leave the month's quota, not the card
           const range = dayRange()
-          const stats = await fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar }).catch((e) => {
-            if (e?.expired) throw e
-            return null
-          })
-          if (!sameJar(kept, jar)) await keepCookies(jar)
+          const stats = !kept
+            ? null
+            : await fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar }).catch((e) => {
+                if (e?.expired && !username) throw e
+                return null
+              })
+          if (kept && !sameJar(kept, jar)) await keepCookies(jar)
           // magpie names the account on its card from `user`: the account's own name, not the panel's
           return { ...shapeQuota(data, { stats, range, left: quotaLeft() }), user: auth.accountId, signIn: "kept" }
         } catch (e) {

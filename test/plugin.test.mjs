@@ -283,24 +283,42 @@ describe("auth.refresh", () => {
 
 describe("auth.usage", () => {
   const withCookies = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: JSON.stringify({ username: "u" }), expires: Date.now() + DAY } }, cookies: [{ name: "session", value: "s" }] }
+  // an account whose header names no user: its quota is the cookies' to tell
+  const noUsername = { ...withCookies, accountId: "me", sources: { ducc: { access: "t", header: "{}", expires: Date.now() + DAY } } }
+  const OPEN = "/openapi/v3/user/quota"
+  const open = { code: 200, success: true, message: "", data: { username: "u", month_quota_limit: 9000, used_quota: 4500, remaining_quota: 4500, is_unlimited: false, request_count: 1 } }
   const quota = { data: { username: "u", monthly_quota_limit: 9000, monthly_used_quota: 4500, monthly_remaining_quota: 4500 } }
+  const month = { name: "本月额度已用", used: 50, display: "¥4500 / ¥9000", amount: 4500, limit: 9000, unit: "¥" }
 
-  test("an account with cookies shows the month's quota as one ¥ window", async () => {
+  test("shows the month's quota from the open API by username, with no cookies and no sign-in", async () => {
+    const p = await plugin()
+    p.stored.auth = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: JSON.stringify({ username: "u" }), expires: Date.now() + DAY } } }
+    answer = (req) => (new URL(req.url).pathname === OPEN ? Response.json(open) : new Response("no", { status: 404 }))
+    const u = await p.hooks.auth.usage(p.getAuth)
+    expect(u).toEqual({ user: "u - ducc", signIn: "kept", windows: [month] })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ path: OPEN, search: "?username=u" })
+    expect(seen[0].headers.authorization).toBe("Bearer t")
+  })
+
+  test("an account with cookies takes the month's quota from the open API too, not quota_info", async () => {
     const p = await plugin()
     p.stored.auth = withCookies
-    answer = (req) => (new URL(req.url).pathname === "/api/mine/quota_info" ? Response.json(quota) : Response.json({ ok: true }))
+    answer = panel(() => Response.json({ data: { daily_model_stats: [] } }))
     const u = await p.hooks.auth.usage(p.getAuth)
     expect(u).toMatchObject({
       user: "u - ducc", // the account's own name, not the panel's
       signIn: "kept",
-      windows: [{ name: "本月额度已用", used: 50, display: "¥4500 / ¥9000", amount: 4500, limit: 9000, unit: "¥" }],
+      windows: [month, { name: "今日已用" }, { name: "本周已用" }],
     })
-    expect(seen.find((r) => r.path === "/api/mine/quota_info")).toBeTruthy()
+    expect(seen.find((r) => r.path === OPEN)).toBeTruthy()
+    expect(seen.find((r) => r.path === "/api/mine/quota_info")).toBeUndefined()
   })
 
   const stat = (day) => ({ day, model_name: "claude-opus-5-5", source: "ducc", request_count: 1, quota: 500_000, prompt_tokens: 1000, completion_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })
   const panel = (usage) => (req) => {
     const path = new URL(req.url).pathname
+    if (path === OPEN) return Response.json(open)
     if (path === "/api/mine/quota_info") return Response.json(quota)
     if (path === "/api/mine/usage_statistics") return usage(req)
     return new Response("no", { status: 404 })
@@ -327,13 +345,15 @@ describe("auth.usage", () => {
 
   test("asks the panel by cookie alone when no username is known", async () => {
     const p = await plugin()
-    p.stored.auth = { ...withCookies, accountId: "me", sources: { ducc: { access: "t", header: "{}", expires: Date.now() + DAY } } }
+    p.stored.auth = noUsername
     answer = panel(() => Response.json({ data: { daily_model_stats: [] } }))
-    await p.hooks.auth.usage(p.getAuth)
+    const u = await p.hooks.auth.usage(p.getAuth)
+    expect(u.windows[0]).toEqual(month)
     const q = seen.find((r) => r.path === "/api/mine/quota_info")
     const s = seen.find((r) => r.path === "/api/mine/usage_statistics")
     expect(q.search).not.toContain("username") // not literally ?username=me
     expect(s.search).not.toContain("username")
+    expect(seen.find((r) => r.path === OPEN)).toBeUndefined()
   })
 
   test("with magpie set to show Left, the clients and the blank window are given the other way round", async () => {
@@ -362,17 +382,32 @@ describe("auth.usage", () => {
     expect(u).not.toHaveProperty("error")
   })
 
-  test("asks to sign in again when only the usage statistics find the cookies lapsed", async () => {
+  test("lapsed cookies leave the month's quota alone on the card, with no error", async () => {
     const p = await plugin()
     p.stored.auth = withCookies
     answer = panel(() => new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } }))
+    expect(await p.hooks.auth.usage(p.getAuth)).toEqual({ user: "u - ducc", signIn: "kept", windows: [month] })
+  })
+
+  test("asks to sign in again when the cookies lapsed and no username is known", async () => {
+    const p = await plugin()
+    p.stored.auth = noUsername
+    answer = (req) => (new URL(req.url).pathname === "/api/mine/quota_info" ? Response.json(quota) : new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } }))
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
   })
 
-  test("without cookies it asks to sign in (which opens the browser)", async () => {
+  test("without cookies or a username it asks to sign in (which opens the browser)", async () => {
     const p = await plugin()
     p.stored.auth = { type: "oauth", accountId: "u", active: "ducc", sources: { ducc: { access: "t", header: "{}", expires: Date.now() + DAY } } }
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("登录"), signIn: "kept" })
+    expect(seen).toHaveLength(0)
+  })
+
+  test("the open API's own reason is the error when it gives no quota", async () => {
+    const p = await plugin()
+    p.stored.auth = withCookies
+    answer = () => Response.json({ code: 400, success: false, message: "参数 username 缺失", data: null }, { status: 400 })
+    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: "user/quota: 参数 username 缺失", signIn: "kept" })
   })
 
   test("an account with no sources shows no quota card", async () => {
@@ -381,9 +416,9 @@ describe("auth.usage", () => {
     expect(await p.hooks.auth.usage(p.getAuth)).toEqual({})
   })
 
-  test("asks to sign in again on a 401, and on a 200 whose body says 401", async () => {
+  test("asks to sign in again when the panel gives a 401, or a 200 whose body says 401", async () => {
     const p = await plugin()
-    p.stored.auth = withCookies
+    p.stored.auth = noUsername
     answer = () => new Response("unauthorized", { status: 401 })
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
     answer = () => Response.json({ code: 401, message: "login required", data: null })
@@ -392,14 +427,14 @@ describe("auth.usage", () => {
 
   test("an error page from a failing panel is an error, not an expired sign-in", async () => {
     const p = await plugin()
-    p.stored.auth = withCookies
+    p.stored.auth = noUsername
     answer = () => new Response("<html><body>Bad Gateway</body></html>", { status: 502 })
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: "quota_info: HTTP 502", signIn: "kept" })
   })
 
-  test("asks to sign in again when the cookies have lapsed (SSO login page)", async () => {
+  test("asks to sign in again when the cookies the quota takes have lapsed (SSO login page)", async () => {
     const p = await plugin()
-    p.stored.auth = withCookies
+    p.stored.auth = noUsername
     answer = () => new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } })
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("过期"), signIn: "kept" })
   })
@@ -419,6 +454,7 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
       const u = new URL(url)
       const cookie = init?.headers?.cookie ?? ""
       asks.push(`${u.pathname} ${cookie}`)
+      if (u.pathname === "/openapi/v3/user/quota") return Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } })
       if (cookie.includes("session=old")) return new Response(null, { status: 302, headers: [["location", String(url)], ["set-cookie", "session=new; Path=/"]] })
       if (u.pathname === "/api/mine/quota_info") return Response.json({ data: { username: "u", monthly_quota_limit: 9000, monthly_used_quota: 1 } })
       return Response.json({ data: { daily_model_stats: [] } })
@@ -434,14 +470,25 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
     const u = await p.hooks.auth.usage(p.getAuth)
     expect(u).toMatchObject({ signIn: "kept" })
     expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
-    // quota_info redirects once; usage_statistics already carries the new cookie
-    expect(asks).toEqual(["/api/mine/quota_info session=old", "/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
+    // the open API takes no cookie; usage_statistics redirects once
+    expect(asks).toEqual(["/openapi/v3/user/quota ", "/api/mine/usage_statistics session=old", "/api/mine/usage_statistics session=new"])
     expect(await readCookies()).toEqual([{ ...stale, value: "new" }])
     expect(p.stored.saves).toHaveLength(0) // the account holds no cookies, so nothing of it changes
 
     asks.length = 0
     await p.hooks.auth.usage(p.getAuth)
-    expect(asks).toEqual(["/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
+    expect(asks).toEqual(["/openapi/v3/user/quota ", "/api/mine/usage_statistics session=new"])
+  })
+
+  test("without a username the cookies' quota_info redirect is the one that re-mints", async () => {
+    await writeCookies([stale])
+    const p = await plugin()
+    p.stored.auth = { ...structuredClone(account), header: "{}" }
+    const asks = panel()
+    const u = await p.hooks.auth.usage(p.getAuth)
+    expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
+    expect(asks).toEqual(["/api/mine/quota_info session=old", "/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
+    expect(await readCookies()).toEqual([{ ...stale, value: "new" }])
   })
 
   test("the quota shows on the account magpie marks preferred only, and the one that becomes it reads the cookies the first re-minted", async () => {
@@ -465,12 +512,24 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
     asks.length = 0
     const u = await b.hooks.auth.usage(b.getAuth)
     expect(u.windows[0]).toMatchObject({ name: "本月额度已用" })
-    expect(asks).toEqual(["/api/mine/quota_info session=new", "/api/mine/usage_statistics session=new"])
+    expect(asks).toEqual(["/openapi/v3/user/quota ", "/api/mine/usage_statistics session=new"])
   })
 
-  test("asks for the sign-in when no cookies are kept", async () => {
+  test("with no cookies kept it shows the month's quota alone, asking the panel nothing", async () => {
     const p = await plugin()
     p.stored.auth = structuredClone(account)
+    const asks = panel()
+    const u = await p.hooks.auth.usage(p.getAuth)
+    expect(u).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
+    expect(u.windows).toHaveLength(1)
+    expect(u).not.toHaveProperty("error")
+    expect(asks).toEqual(["/openapi/v3/user/quota "])
+    expect(await readCookies()).toBeNull()
+  })
+
+  test("without cookies or a username it asks for the 额度查询 sign-in", async () => {
+    const p = await plugin()
+    p.stored.auth = { ...structuredClone(account), header: "{}" }
     expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
   })
 
@@ -1028,9 +1087,12 @@ describe("an account an older version saved", () => {
     expect(p.stored.saves).toHaveLength(0) // once
   })
 
-  test("asks for the quota sign-in, not for the whole sign-in again", async () => {
+  test("shows the month's quota by its header's username, not asking for the whole sign-in again", async () => {
     const p = await v1()
-    expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
+    answer = (req) => (new URL(req.url).pathname === "/openapi/v3/user/quota" ? Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } }) : Response.json({ ok: true }))
+    const u = await p.hooks.auth.usage(p.getAuth)
+    expect(u).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
+    expect(u).not.toHaveProperty("error")
   })
 })
 

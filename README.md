@@ -16,7 +16,7 @@ magpie plugin login baidu-oneapi                         # 选计费源，或「
 | `ducc`、`ducx` | 运行对应客户端 | 客户端已登录、能用 |
 | `generate-ducc`、`generate-ducx`、`generate-dush`、`generate-dupi` | `scripts/du-generate-auth` 向鉴权服务取，计费记为对应的 agent | `~/.comate/login-user` 下的登录态；`bash`、`curl`、`jq`；插件目录里 `cp .env.example .env` 后填好 |
 | 其他源（`dush`、`hermes`、`duoc` 等） | 用 ducc 签（签不了用 ducx），只把 `source` 改成所选的源 | 同 ducc/ducx |
-| 额度查询 | 打开浏览器走统一认证，取 cookie | Chrome、Edge 或 Chromium |
+| 额度查询 | 打开浏览器走统一认证，取 cookie，用来显示今日、本周和各客户端的用量 | Chrome、Edge 或 Chromium |
 
 借用 header 的规则（哪些源能借、`untrusted` 和来源为空的不算）见 `docs/SOURCES.md`。
 
@@ -25,7 +25,8 @@ magpie plugin login baidu-oneapi                         # 选计费源，或「
 - 每个计费源登录一次就是一个账号，名字是 `<用户名> - <源>`；再登录同一个源只替换它自己。
 - 账号之间不共享 header，也不互相兜底：某个账号签不了就拒绝它的请求，magpie 换下一个账号。
 - 要固定用哪个源：在 magpie 里把它设为「首选」，或停用别的账号。
-- 额度查询的 cookie 所有账号共用，额度只显示在「首选」账号上。
+- 本月额度按 header 里的用户名查，不用登录额度查询；额度查询的 cookie 所有账号共用，只多出用量明细。
+  额度只显示在「首选」账号上。
 
 ## 脚本
 

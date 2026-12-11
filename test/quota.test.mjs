@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { captureCookies, dayRange, fetchQuota, fetchUsageStats, quotaLeft, shapeQuota } from "../lib/quota.mjs"
+import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, quotaLeft, shapeQuota } from "../lib/quota.mjs"
 
 // a stand-in panel: records what it was asked, answers as the test says
 const seen = []
@@ -73,6 +73,29 @@ describe("fetchQuota", () => {
   test("throws expired on the SSO login page", async () => {
     answer = () => new Response("<!DOCTYPE html><title>统一认证中心</title>", { headers: { "content-type": "text/html" } })
     await expect(fetchQuota([{ name: "session", value: "s" }], { env: env() })).rejects.toMatchObject({ expired: true })
+  })
+})
+
+describe("fetchMonthQuota", () => {
+  test("asks the open API by username with the token, and gives quota_info's fields", async () => {
+    let auth
+    answer = (req) => {
+      auth = req.headers.get("authorization")
+      return Response.json({ code: 200, success: true, message: "", data: { username: "a b", month_quota_limit: 26000, used_quota: 3997.17, remaining_quota: 22002.83, is_unlimited: false } })
+    }
+    const data = await fetchMonthQuota({ username: "a b", token: "tok", env: env() })
+    expect(data).toEqual({ username: "a b", monthly_quota_limit: 26000, monthly_used_quota: 3997.17, monthly_remaining_quota: 22002.83 })
+    expect(seen[0]).toMatchObject({ path: "/openapi/v3/user/quota", search: "?username=a%20b", cookie: null, ua: "claude-cli/2.1.293 (external, sdk-cli)" })
+    expect(auth).toBe("Bearer tok")
+    expect(shapeQuota(data).windows[0]).toMatchObject({ name: "本月额度已用", display: "¥3997.17 / ¥26000" })
+  })
+
+  test("throws the API's message, or the status, when it gives no quota", async () => {
+    answer = () => Response.json({ code: 400, success: false, message: "参数 username 缺失", data: null }, { status: 400 })
+    await expect(fetchMonthQuota({ username: "", env: env() })).rejects.toThrow("user/quota: 参数 username 缺失")
+    // an unknown route is the front end's page
+    answer = () => new Response("<!doctype html><html></html>", { headers: { "content-type": "text/html" } })
+    await expect(fetchMonthQuota({ username: "u", env: env() })).rejects.toThrow("user/quota: HTTP 200")
   })
 })
 

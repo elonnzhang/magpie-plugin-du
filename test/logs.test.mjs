@@ -15,6 +15,7 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   fetch(req) {
     const path = new URL(req.url).pathname
+    if (path === "/openapi/v3/user/quota") return Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } })
     if (path === "/api/mine/quota_info") return Response.json({ data: { username: "u", monthly_quota_limit: 9000, monthly_used_quota: 1 } })
     if (path === "/api/mine/usage_statistics") return Response.json({ data: { daily_model_stats: [] } })
     // the first chat request is turned away, so the header is signed again
