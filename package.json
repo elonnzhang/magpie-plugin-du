@@ -23,7 +23,8 @@
     "magpie-plugin"
   ],
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "models:diff": "bun scripts/models-diff.mjs"
   },
   "license": "UNLICENSED"
 }

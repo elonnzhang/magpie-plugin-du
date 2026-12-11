@@ -161,6 +161,10 @@ magpie 给第二个及以后的账号起的 `baidu-oneapi#xxxxxx` 后缀，文�
   `modalities.input`、`reasoning_options`）。`efforts` 变成 `variants`；只能开关思考或只给
   token 预算的模型没有 `efforts`。GLM-5.4 和 ERNIE 在 models.dev 里没有厂商自己的条目，分别取自
   zai-coding-plan 和 openrouter 的 `baidu/`（ERNIE 是 `-intl` 和 `:free` 版，网关的可能不同）。
+- 更新表时运行 `npm run models:diff`：它用 `scripts/du-env.mjs` 的 ducc 凭证取网关列表，再对照
+  models.dev，打印网关新增模型的建议行、表里有但网关没列出的模型、以及和 models.dev 不一致的字段。
+  它只打印，不改表。网关列表是当前账号可用的那些，`--source` 换来源，`--gateway <文件>` 和
+  `--models-dev <文件>` 用已保存的 JSON。
 - id 先按原样找，找不到再按忽略大小写和符号匹配（`Kimi K2.6` 和 `kimi-k2.6` 是同一行；
   `gpt-6.1-sol-满血版` 原样命中自己那行，不会落到 `gpt-6.1-sol`）。表里没有的模型用默认值：
   200K 上下文、32K 输出、无 effort、只读文本。网关新增模型时在表里加一行。
