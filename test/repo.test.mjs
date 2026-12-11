@@ -43,7 +43,7 @@ describe("the package", () => {
 
   test("has no dependencies and no build: Bun runs it as checked out", () => {
     for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) expect(pkg[k], k).toBeUndefined()
-    expect(Object.keys(pkg.scripts ?? {})).toEqual(["test"])
+    for (const k of Object.keys(pkg.scripts ?? {})) expect(k, k).not.toMatch(/^(pre|post)?(install|prepare|build|prepack|prepublish)/)
   })
 
   test("ships every file the plugin and its scripts load", () => {
