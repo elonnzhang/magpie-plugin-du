@@ -90,6 +90,16 @@ describe(".env.example", () => {
   })
 })
 
+describe("every file kept in git", () => {
+  test("ends with one newline, no blank lines after it", () => {
+    const files = Bun.spawnSync(["git", "ls-files"], { cwd: ROOT }).stdout.toString().split("\n").filter(Boolean)
+    for (const f of files.filter((f) => existsSync(join(ROOT, f)))) {
+      const text = read(f)
+      if (text) expect(/[^\n]\n$/.test(text), f).toBe(true)
+    }
+  })
+})
+
 describe("the plugin's own code", () => {
   test("neither reads the login under ~/.comate/login-user nor computes a signature: the clients and the auth server do", () => {
     for (const f of MJS) {

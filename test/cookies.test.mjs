@@ -27,4 +27,3 @@ describe("the cookies kept", () => {
     expect(await readCookies(env)).toBeNull()
   })
 })
-

@@ -490,11 +490,15 @@ describe("requests", () => {
     await signIn(p)
     const o = await p.hooks.auth.loader(p.getAuth)
     const payload = String.raw`{ "model": "Opus 5.5", "messages": [{"role":"assistant","content":[{"type":"tool_use","input":{"order_id":9007199254740993,"metadata":{"user_id":"nested"}}}]}] }`
+    // the key "metadata" spelled with a JSON escape, built so that no editor or
+    // tool that decodes \u sequences in source can turn it back into plain letters
+    const escaped = `${"\\"}u006detadata`
     const bodies = [
       payload,
-      payload.replace(/}$/, String.raw`, "\u006detadata" : { "count": 9007199254740993 } }`),
+      payload.replace(/}$/, `, "${escaped}" : { "count": 9007199254740993 } }`),
       payload.replace(/}$/, ', "metadata" : null }'),
     ]
+    expect(bodies[1]).toContain('"\\u006detadata"')
     for (const body of bodies) {
       await o.fetch(`${o.baseURL}/messages`, {
         method: "POST",
@@ -1010,4 +1014,3 @@ describe("models", () => {
     expect(await p.hooks.provider.models(g, {})).toBe(g.models)
   })
 })
-
