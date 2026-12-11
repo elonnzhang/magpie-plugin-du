@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/plugin.test.mjs:
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducx signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:26Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: generate-ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+baidu-oneapi: ducc signed a new comate_custom_header (2026-12-11T05:25Z)
+
+ 172 pass
+ 0 fail
+ 1250 expect() calls
+Ran 172 tests across 13 files. [5.68s]

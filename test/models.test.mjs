@@ -90,6 +90,23 @@ describe("the table", () => {
     expect(order).toEqual(["Claude", "GPT", "Gemini", "Grok", "DeepSeek", "GLM", "Kimi", "MiniMax", "ERNIE"])
   })
 
+  test("puts the newer of a line first: Opus 5.5 before Opus 5, gpt-6.2-sol before gpt-6.1-sol", () => {
+    const version = (id) => /\d+(?:\.\d+)*/.exec(id)?.[0]
+    const line = (id) => id.replace(version(id), "#")
+    const newer = (a, b) => {
+      const [x, y] = [a, b].map((v) => v.split(".").map(Number))
+      for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
+      return false
+    }
+    const last = new Map()
+    for (const [id] of MODELS) {
+      if (!version(id)) continue
+      const before = last.get(line(id))
+      if (before) expect(newer(version(before), version(id)), `${before} before ${id}`).toBe(true)
+      last.set(line(id), id)
+    }
+  })
+
   test("each model once, with limits, known efforts, and text among its known inputs", () => {
     const ids = MODELS.map(([id]) => id)
     expect(new Set(ids).size).toBe(ids.length)

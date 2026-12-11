@@ -32,7 +32,7 @@ test("prints a row for a model the gateway added, the table's models it didn't l
   const r = await diff(gateway, api)
   expect(r).toMatchObject({ status: 0, stderr: "" })
   expect(r.stdout).toContain('On the gateway, not in lib/models.mjs (2):\n  ["Kimi K3.1 Pro", "Kimi K3.1 Pro", 1048576, [], ["text", "image"], 262144],\n  Mystery-1: not on models.dev, fill its row by hand\n')
-  expect(r.stdout).toContain(`In lib/models.mjs, not on the gateway's list (${MODELS.length - 1}):\n  Claude Haiku 4.5\n`)
+  expect(r.stdout).toContain(`In lib/models.mjs, not on the gateway's list (${MODELS.length - 1}):\n  ${MODELS[0][0]}\n`)
   expect(r.stdout).not.toContain("  Opus 5.5\n")
   expect(r.stdout).toContain("Differs from models.dev (1):\n  Opus 5.5 context: 1000000 -> 2000000\n")
   expect(r.stdout).not.toContain("jev")
