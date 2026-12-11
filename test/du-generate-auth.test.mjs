@@ -86,6 +86,20 @@ describe("du-generate-auth reads its addresses and tokens from .env", () => {
     expect(existsSync(pwned)).toBe(false)
   })
 
+  it("keeps the login token, the client token and the model token out of curl's arguments", async () => {
+    const bin = join(dir, "bin")
+    const args = join(dir, "curl-args")
+    mkdirSync(bin)
+    writeFileSync(join(bin, "curl"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${args}"\nexec "${Bun.which("curl")}" "$@"\n`, { mode: 0o700 })
+    const r = await run(["json"], { DU_ENV_FILE: envFile(good()), PATH: `${bin}:${process.env.PATH}` })
+    expect(r.status).toBe(0)
+    expect(seen[0]).toMatchObject({ client: "ct-prod", query: { accessToken: "Bearer-jwt-abc" } })
+    expect(seen[1]).toMatchObject({ client: "ct-prod", key: "mt-1" })
+    const passed = await Bun.file(args).text()
+    expect(passed).toContain("/api/rest/v1/jwt/model")
+    for (const secret of ["Bearer-jwt-abc", "ct-prod", "mt-1"]) expect(passed).not.toContain(secret)
+  })
+
   it("says which names are missing and where it looked, then stops", async () => {
     const file = envFile(`AUTH_PROD=${URL_OF()}\n`)
     const r = await run(["token"], { DU_ENV_FILE: file })

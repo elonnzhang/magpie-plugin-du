@@ -94,10 +94,15 @@ fi
 jwt="$(tr -d '\n' <"$LOGIN_DIR/$login_user")"
 [ -n "$jwt" ] || die "login token is empty in $LOGIN_DIR/$login_user"
 
+# 凭证经 stdin 交给 curl（-K -），不出现在命令行参数里，ps 看不到
+curl_quote() {
+  local s="${1//\\/\\\\}"
+  printf '"%s"' "${s//\"/\\\"}"
+}
+
 # 换 modelToken
-resp="$(curl -sS --max-time 20 -G "$AUTH/api/rest/v1/jwt/model" \
-  -H "x-auth-client-token: $CLIENT_TOKEN" \
-  --data-urlencode "accessToken=$jwt" \
+resp="$(printf 'header = %s\ndata-urlencode = %s\n' "$(curl_quote "x-auth-client-token: $CLIENT_TOKEN")" "$(curl_quote "accessToken=$jwt")" |
+  curl -sS --max-time 20 -K - -G "$AUTH/api/rest/v1/jwt/model" \
   --data-urlencode "version=$agent_version" \
   --data-urlencode "agent=$agent" \
   --data-urlencode "authTokenType=jwt_token")" || die "auth server unreachable: $AUTH"
@@ -108,9 +113,8 @@ read -r code username model_token < <(printf '%s' "$resp" |
 [ -n "$username" ] || die "jwt/model returned empty username"
 
 # 换签名（服务端签发，客户端不参与计算）
-resp="$(curl -sS --max-time 20 -X POST "$AUTH/api/rest/v1/source-auth/$agent/generate" \
-  -H "x-auth-client-token: $CLIENT_TOKEN" \
-  -H "x-api-key: $model_token")" || die "auth server unreachable: $AUTH"
+resp="$(printf 'header = %s\nheader = %s\n' "$(curl_quote "x-auth-client-token: $CLIENT_TOKEN")" "$(curl_quote "x-api-key: $model_token")" |
+  curl -sS --max-time 20 -K - -X POST "$AUTH/api/rest/v1/source-auth/$agent/generate")" || die "auth server unreachable: $AUTH"
 read -r sig_version timestamp signature session_key < <(printf '%s' "$resp" |
   jq -r '[.data."x-source-auth-version" // .data.version // "", .data.timestamp // "", .data.signature // "", .data.sessionKey // ""] | @tsv')
 [ -n "$signature" ] || die "source-auth returned $(jq -c '{code, message, requestId}' <<<"$resp")"
