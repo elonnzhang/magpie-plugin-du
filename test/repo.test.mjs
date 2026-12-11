@@ -56,19 +56,31 @@ describe("the package", () => {
   })
 })
 
-describe("the README", () => {
+describe("the README and the agents' instructions", () => {
   const readme = read("README.md")
+  // the agents' file, by the name agents look for at a repository's root
+  const docs = ["README.md", ["AGENTS", "md"].join(".")].filter((f) => existsSync(join(ROOT, f)))
 
-  test("names only paths that exist", () => {
-    for (const [, path] of readme.matchAll(/(?<![\w/.:-])((?:lib|scripts|test|docs)\/[\w.-]+(?:\/[\w.-]+)*)/g)) {
-      expect(existsSync(join(ROOT, path)), path).toBe(true)
+  test("name only paths that exist", () => {
+    for (const doc of docs) {
+      for (const [, path] of read(doc).matchAll(/(?<![\w/.:-])((?:lib|scripts|test|docs)\/[\w.-]+(?:\/[\w.-]+)*)/g)) {
+        expect(existsSync(join(ROOT, path)), `${doc}: ${path}`).toBe(true)
+      }
     }
   })
 
-  test("names only environment variables something reads, and constants the code has", () => {
+  test("name only environment variables something reads, and constants the code has", () => {
     const constants = MJS.flatMap((f) => [...code(f).matchAll(/\bconst ([A-Z][A-Z0-9_]+)\b/g)].map((m) => m[1]))
     const known = new Set([...envRead(), ...envFileKeys(), ...constants])
-    for (const [, name] of readme.matchAll(/`([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`/g)) expect(known.has(name), name).toBe(true)
+    for (const doc of docs) {
+      for (const [, name] of read(doc).matchAll(/`([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`/g)) expect(known.has(name), `${doc}: ${name}`).toBe(true)
+    }
+  })
+
+  test("run only package scripts that exist", () => {
+    for (const doc of docs) {
+      for (const [, name] of read(doc).matchAll(/`bun run ([\w:-]+)/g)) expect(Object.keys(pkg.scripts), `${doc}: ${name}`).toContain(name)
+    }
   })
 
   test("its table of environment variables, when it has one, has every one a user can set", () => {
