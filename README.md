@@ -1,15 +1,11 @@
 # magpie-plugin-ducc
 
-Baidu OneAPI（oneapi-comate）的 magpie 插件 provider（`baidu-oneapi`）。每个请求带上 ducc 或 ducx
-签发的 token 和 `comate_custom_header`（网关按它计费，7 天有效，插件从第 6 天起自动重签）；
-也可以选 `generate-*`，由 `scripts/du-generate-auth` 直接向鉴权服务取，不需要装客户端。
-
-内部 PoC：`package.json` 是 `private`，不要发布到 npm。无依赖、无需构建，需要 Bun（magpie 自带）。
+Baidu OneAPI 的 magpie 插件 provider（`baidu-oneapi`）。每个请求带上 ducc 或 ducx 签发的 token 和 `comate_custom_header`（网关按它计费，7 天有效，插件从第 6 天起自动重签）；也可以选 `generate-*`，由 `scripts/du-generate-auth` 直接向鉴权服务取，不需要装客户端。
 
 ## 安装和登录
 
 ```sh
-magpie plugin add github:elonnzhang/magpie-plugin-ducc   # 或本地目录；固定版本加 #<ref>
+magpie plugin add github:elonnzhang/magpie-plugin-du   # 或本地目录；固定版本加 #<ref>
 magpie plugin login baidu-oneapi                         # 选计费源，或「额度查询」
 ```
 
@@ -18,9 +14,11 @@ magpie plugin login baidu-oneapi                         # 选计费源，或「
 | 选项 | 怎么取 header | 需要什么 |
 | --- | --- | --- |
 | `ducc`、`ducx` | 运行对应客户端 | 客户端已登录、能用 |
-| `generate-ducc`、`generate-ducx`、`generate-dush` | `scripts/du-generate-auth` 向鉴权服务取，计费记为对应的 agent | `~/.comate/login-user` 下的登录态；`bash`、`curl`、`jq`；插件目录里 `cp .env.example .env` 后填好 |
-| 其他源（`hermes`、`duoc` 等） | 用 ducc 签（签不了用 ducx），只把 `source` 改成所选的源 | 同 ducc/ducx |
+| `generate-ducc`、`generate-ducx`、`generate-dush`、`generate-dupi` | `scripts/du-generate-auth` 向鉴权服务取，计费记为对应的 agent | `~/.comate/login-user` 下的登录态；`bash`、`curl`、`jq`；插件目录里 `cp .env.example .env` 后填好 |
+| 其他源（`dush`、`hermes`、`duoc` 等） | 用 ducc 签（签不了用 ducx），只把 `source` 改成所选的源 | 同 ducc/ducx |
 | 额度查询 | 打开浏览器走统一认证，取 cookie | Chrome、Edge 或 Chromium |
+
+借用 header 的规则（哪些源能借、`untrusted` 和来源为空的不算）见 `docs/SOURCES.md`。
 
 ## 账号
 
@@ -36,6 +34,14 @@ magpie plugin login baidu-oneapi                         # 选计费源，或「
   `DU_ENV_HEADER_TTL`（秒，`0` 为每次重取）可缩短复用时间。
 - `bun run models:diff`：对比 `lib/models.mjs` 和网关的模型列表、models.dev，打印要手工改的行。
   网关新增模型时用它生成新行。
+
+## 排查
+
+| 现象 | 处理 |
+| --- | --- |
+| magpie 返回 403：`is not one of the models ticked for Baidu OneAPI` | magpie 只转发勾选了的模型，在 Baidu OneAPI 的模型列表里勾选它 |
+| 网关返回 503：「当前分组 default 下模型 … 暂无可用渠道」 | 你的分组没有这个模型，换一个 |
+| 返回 401 且带 `X-Magpie-Sign-In: expired` | header 过期，又签不出新的。确认客户端还能用，再登录一次这个计费源 |
 
 ## 环境变量
 
