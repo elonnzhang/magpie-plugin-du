@@ -54,7 +54,7 @@ exit 1
 // a fake du-generate-auth: for the agent it is asked for, it prints what the
 // real one does — the token and a header with that agent as its source, at
 // the version the real script reports for it
-const GENERATED_VERSION = { ducc: "2.1.76", ducx: "10.168.0.1", dush: "0.1.1-rc.3" }
+const GENERATED_VERSION = { ducc: "2.1.76", ducx: "10.168.0.1", dush: "0.1.1-rc.3", dupi: "11.7.0" }
 const generated = (agent, { token = `gen-${agent}`, ts = minute(Date.now() - 3600e3), os = "linux" } = {}) =>
   set(
     `gen-${agent}.json`,
@@ -76,7 +76,7 @@ echo "gen $2" >> "$d/runs"
 cat "$d/gen-$2.json"
 `,
   )
-  for (const a of ["ducc", "ducx", "dush"]) generated(a)
+  for (const a of Object.keys(GENERATED_VERSION)) generated(a)
   return path
 }
 const generatedRuns = () => (existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").split("\n").filter((l) => l.startsWith("gen ")) : [])
@@ -179,6 +179,24 @@ describe("sign-in", () => {
     set("fail", "")
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
     expect(await signIn(p, "hermes")).toMatchObject({ type: "success", source: "hermes", signer: "ducx", access: "token-x" })
+  })
+
+  test("a header that names no source is filled in for its own agent, and can't be borrowed", async () => {
+    const path = join(dir, "ducc")
+    writeFileSync(
+      path,
+      String.raw`#!/bin/sh
+ts=$(cat "${dir}/ts"); tok=$(cat "${dir}/token")
+printf '%s\n' "[DEBUG] Setting DUCC_AUTH_TOKEN environment variable to $tok" >&2
+printf '%s\n' "  ANTHROPIC_CUSTOM_HEADERS: comate_custom_header:{\\\"username\\\":\\\"u\\\",\\\"x-source-auth-timestamp\\\":\\\"$ts\\\",\\\"x-source-auth-signature\\\":\\\"sig-$ts\\\"}" >&2
+exit 1
+`,
+    )
+    chmodSync(path, 0o700)
+    process.env.MAGPIE_DUCC_PATH = path
+    const p = await plugin()
+    expect(JSON.parse((await signIn(p)).header).source).toBe("ducc")
+    expect(await signIn(p, "hermes")).toMatchObject({ type: "failed", error: "ducc signed a header with no source; it can't be billed as hermes" })
   })
 
   test("refuses a source that nothing bills as", async () => {
@@ -787,7 +805,10 @@ describe("generate-* sources (du-generate-auth)", () => {
     expect(JSON.parse(x.header)).toMatchObject({ source: "ducx", repo: "" }) // billed as ducx, not "generate-ducx"
     expect((await account("generate-dush")).stored.auth.header).toContain('"source":"dush"')
     expect((await account("generate-ducc")).stored.auth.header).toContain('"source":"ducc"')
-    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["gen ducx", "gen dush", "gen ducc"])
+    const dupi = (await account("generate-dupi")).stored.auth
+    expect(dupi).toMatchObject({ accountId: "u - generate-dupi", source: "generate-dupi", signer: "generate-dupi", access: "gen-dupi" })
+    expect(JSON.parse(dupi.header)).toMatchObject({ source: "dupi", sourceVersion: "11.7.0" })
+    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["gen ducx", "gen dush", "gen ducc", "gen dupi"])
   })
 
   test("is added beside the clients, whose accounts sign as they did", async () => {
@@ -851,13 +872,26 @@ describe("generate-* sources (du-generate-auth)", () => {
     expect(seen[0].headers["x-api-key"]).toBe("token-1")
   })
 
+  test("an account billed as an agent that didn't sign its header is refused, never relabeled", async () => {
+    useScript()
+    const p = await plugin()
+    // billed as ducc on a header du-generate-auth signed as dush: the gateway would log it as ducc-untrusted
+    p.stored.auth = { type: "oauth", accountId: "u - ducc", source: "ducc", signer: "generate-dush", access: "old", header: JSON.stringify({ source: "dush", username: "u", "x-source-auth-timestamp": minute(Date.now() - 8 * DAY), "x-source-auth-signature": "sig" }), expires: Date.now() - 1000 }
+    const res = await post(await p.hooks.auth.loader(p.getAuth))
+    expect(res.status).toBe(401)
+    expect((await res.json()).error.message).toContain("a header generate-dush signed can't be billed as ducc; the gateway logs it as ducc-untrusted")
+    expect(seen).toHaveLength(0)
+    expect(p.stored.saves).toHaveLength(0)
+  })
+
   const UA = {
     "generate-ducc": "claude-cli/2.1.76 (external, sdk-cli)",
     "generate-ducx": "codex_exec/0.168.0 (CentOS 7.0.0; x86_64), originator: codex_exec",
     "generate-dush": "Anthropic/JS 0.91.1",
+    "generate-dupi": "pi/1.7.0 (linux; node/v22.23.4; x64)",
   }
 
-  test("each agent goes out with the User-Agent its client sends: ducc's claude-cli, ducx's codex, dush's Anthropic SDK", async () => {
+  test("each agent goes out with the User-Agent its client sends: ducc's claude-cli, ducx's codex, dush's Anthropic SDK, dupi's pi", async () => {
     useScript()
     for (const [source, ua] of Object.entries(UA)) {
       const p = await account(source)
@@ -867,6 +901,20 @@ describe("generate-* sources (du-generate-auth)", () => {
       seen.length = 0
       expect((await post(o)).status).toBe(200)
       expect(seen[0].headers["user-agent"]).toBe(ua)
+    }
+  })
+
+  test("pi's own headers go with dupi alone", async () => {
+    useScript()
+    const pi = { "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }
+    for (const [source, headers] of [["generate-dupi", pi], ["generate-ducc", {}]]) {
+      const p = await account(source)
+      const o = await p.hooks.auth.loader(p.getAuth)
+      expect(o.headers).toMatchObject(headers)
+      expect(o.headers["anthropic-dangerous-direct-browser-access"]).toBe(headers["anthropic-dangerous-direct-browser-access"]) // dupi only
+      seen.length = 0
+      expect((await post(o)).status).toBe(200)
+      expect(seen[0].headers).toMatchObject(headers)
     }
   })
 
@@ -891,8 +939,25 @@ describe("generate-* sources (du-generate-auth)", () => {
     const p = await plugin()
     const [m] = p.hooks.auth.methods
     const values = m.prompts[0].options.map((o) => o.value)
-    expect(values.slice(0, 6)).toEqual(["ducc", "ducx", "dush", "generate-ducc", "generate-ducx", "generate-dush"])
+    expect(values.slice(0, 7)).toEqual(["ducc", "ducx", "generate-ducc", "generate-ducx", "generate-dush", "generate-dupi", "dush"])
     expect(values.at(-1)).toBe("__quota__")
+    // each reads as the agent that signs for it, then the source the header bills as
+    expect(m.prompts[0].options.map((o) => o.label)).toEqual([
+      "ducc → ducc",
+      "ducx → ducx",
+      "gen/ducc → ducc",
+      "gen/ducx → ducx",
+      "gen/dush → dush",
+      "gen/dupi → dupi",
+      "ducc → dush",
+      "ducc → duoc",
+      "ducc → dupi",
+      "ducc → ai-worker",
+      "ducc → ai-search",
+      "ducc → ai-chat-box",
+      "ducc → hermes",
+      "额度查询(浏览器登录)",
+    ])
   })
 })
 

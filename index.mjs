@@ -1,6 +1,6 @@
 // Baidu OneAPI (oneapi-comate) as a magpie provider plugin. Every request
 // carries the API token and the comate_custom_header that ducc or ducx
-// signs, or that du-generate-auth gets for ducc, ducx or dush straight from
+// signs, or that du-generate-auth gets for ducc, ducx, dush or dupi straight from
 // the auth server; the gateway bills by the header. A header is good for 7
 // days, and magpie renews it through auth.refresh from its 6th by signing it
 // again (lib/probe.mjs, lib/generate.mjs).
@@ -54,12 +54,15 @@ const PREFER = ["ducc", "ducx"]
 // the sources that sign a header of their own: a client with a local binary
 // (lib/probe.mjs), or du-generate-auth as one of the agents (lib/generate.mjs).
 const REAL = [...Object.keys(CLIENTS), ...Object.keys(GENERATED)]
-// the sources an account can be: the header's source field is what the gateway
-// bills by, and it isn't bound into the signature (confirmed by trying each
-// against the gateway), so a source that isn't REAL is an account on a header
-// ducc or ducx signed, with its source field overwritten. A generate-* source
-// signs its own header, as the agent it is named for.
-const BILLABLE = ["ducc", "ducx", "dush", ...Object.keys(GENERATED), "duoc", "dupi", "ai-worker", "ai-search", "ai-chat-box", "hermes"]
+// BORROWABLE are the sources a header signed as another agent may be billed as:
+// the gateway takes their source field as it is, where a header billed as ducc
+// or ducx that wasn't signed as it is logged as "<source>-untrusted", and one
+// billed as any other source is refused (docs/SOURCES.md).
+const BORROWABLE = ["dush", "duoc", "dupi", "ai-worker", "ai-search", "ai-chat-box", "hermes"]
+// the sources an account can be, in the order the sign-in offers them: those
+// that sign a header of their own, then the ones borrowed from ducc or ducx
+// with their header's source field overwritten.
+const BILLABLE = [...REAL, ...BORROWABLE]
 // agentOf is a source's agent: what a generate-* source signs and is billed as
 // (its header's source), any other source being its own. The agent also decides
 // the User-Agent (lib/user-agent.mjs), whatever the request is later billed as:
@@ -95,8 +98,20 @@ function withSource(header, source) {
 }
 
 // billedHeader is a header as an account of source bills it: its source field
-// the agent of source, which a header signed through another source gets set.
-const billedHeader = (source, header) => (fieldOf(header, "source") === agentOf(source) ? header : withSource(header, agentOf(source)))
+// the agent of source. A header signed as that agent keeps its own; one signed
+// as another agent gets the field set, which only the sources in BORROWABLE
+// allow. It throws for any other, and for a header that names no source of its
+// own, which can't be borrowed.
+function billedHeader(source, signer, header) {
+  const agent = agentOf(source)
+  const own = fieldOf(header, "source")
+  if (own === agent) return header
+  if (agentOf(signer) !== agent) {
+    if (!own) throw new Error(`${signer} signed a header with no source; it can't be billed as ${source}`)
+    if (!BORROWABLE.includes(agent)) throw new Error(`a header ${signer} signed can't be billed as ${source}; the gateway ${agent === "ducc" || agent === "ducx" ? `logs it as ${agent}-untrusted` : "refuses it"}`)
+  }
+  return withSource(header, agent)
+}
 
 // accountIdOf is the name of an account, "<user> - <source>": magpie names an
 // account from it, so the accounts of one user read as the sources they are, and
@@ -105,7 +120,7 @@ const accountIdOf = (source, header) => `${fieldOf(header, "username") || NO_USE
 
 // accountOf is the account of a source, from what signer signed for it.
 function accountOf(source, signer, cred) {
-  const header = billedHeader(source, cred.header)
+  const header = billedHeader(source, signer, cred.header)
   return {
     type: "oauth",
     accountId: accountIdOf(source, header),
@@ -117,12 +132,16 @@ function accountOf(source, signer, cred) {
     expires: cred.expires,
   }
 }
+// PI_HEADERS are what pi (dupi) sends besides its User-Agent: the two its
+// Anthropic client always adds.
+const PI_HEADERS = { "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }
 // credentials are what a request carries: the token as both key headers, the
 // comate_custom_header that was signed, and the User-Agent of the agent that
 // signed it — never magpie's (the gateway sets magpie/<version>) nor Bun's
-// (what a fetch without one gets).
+// (what a fetch without one gets) — with pi's own headers when it signed.
 function credentials(cur) {
-  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header, agentOf(cur.signer)) }
+  const agent = agentOf(cur.signer)
+  return { "x-api-key": cur.access, authorization: `Bearer ${cur.access}`, comate_custom_header: cur.header, "user-agent": clientUA(cur.header, agent), ...(agent === "dupi" ? PI_HEADERS : {}) }
 }
 
 // upgraded is an account an older version saved, seen as one source's account.
@@ -197,7 +216,7 @@ function signSource(state, source, issued) {
 
 // signedFields is what a new signing changes on an account: the token, the
 // header (its source still the one the account bills as) and its 7 days.
-const signedFields = (auth, cred) => ({ refresh: randomUUID(), access: cred.access, header: billedHeader(auth.source, cred.header), expires: cred.expires })
+const signedFields = (auth, cred) => ({ refresh: randomUUID(), access: cred.access, header: billedHeader(auth.source, auth.signer, cred.header), expires: cred.expires })
 
 // renew has the account's signer sign anew and keeps the result on the account
 // (client.auth.set saves it whole).
@@ -293,6 +312,11 @@ async function signAny(state) {
   }
   throw first ?? new Error("no client to sign with")
 }
+// labelOf is how a source reads in the sign-in list: the agent that signs for
+// it, then the source the header bills as. A generate-* source is signed as its
+// agent by du-generate-auth (gen/<agent>), a borrowed one by ducc's client
+// (ducx's when ducc can't sign), its header's source set to it.
+const labelOf = (source) => (GENERATED[source] ? `gen/${agentOf(source)} → ${agentOf(source)}` : REAL.includes(source) ? `${source} → ${source}` : `${PREFER[0]} → ${source}`)
 // signIn is the sign-in for Baidu OneAPI. Its select asks which source the new
 // account is for, or 额度查询 to read the quota. A source with a signer of its
 // own (ducc, ducx, generate-*) runs it; any other is signed through the first
@@ -309,7 +333,7 @@ function signIn(state) {
         type: "select",
         key: "source",
         message: "计费源,每个源一个账号(或登录查看额度)",
-        options: [...BILLABLE.map((s) => ({ label: s, value: s })), { label: "额度查询(浏览器登录)", value: QUOTA_CHOICE }],
+        options: [...BILLABLE.map((s) => ({ label: labelOf(s), value: s })), { label: "额度查询(浏览器登录)", value: QUOTA_CHOICE }],
       },
     ],
     async authorize(inputs) {
