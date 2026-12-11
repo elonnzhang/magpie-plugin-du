@@ -469,7 +469,7 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
 
   test("a cookie file it can't write doesn't fail the usage", async () => {
     await writeCookies([stale])
-    const data = join(dir, "xdg", "magpie", "plugin-work", "baidu-oneapi")
+    const data = join(dir, "xdg", "magpie", "plugin", "baidu-oneapi")
     const p = await plugin()
     p.stored.auth = structuredClone(account)
     panel()
