@@ -6,9 +6,9 @@ const GATEWAY = [
   "Claude Haiku 5.5", "Claude Sonnet 5", "Claude Sonnet 5.5", "DeepSeek-V4-Flash", "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash",
   "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash", "Gemini 3.8 Flash",
   "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "GLM-5.4",
-  "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-满血版",
-  "gpt-6.2-astra", "gpt-6.2-sol", "Grok-4.6", "Grok-4.7", "Kimi K2.6", "Kimi K3", "Kimi-K2.7-Code", "MiniMax-M3", "MiniMax-M4",
-  "Opus 4.8", "Opus 5", "Opus 5.5",
+  "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol",
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-低风险", "Grok-4.6", "Grok-4.7", "Kimi K2.6", "Kimi K3", "Kimi-K2.7-Code",
+  "MiniMax-M3", "MiniMax-M4", "Opus 4.8", "Opus 5", "Opus 5.5",
 ]
 // gone from the gateway's list, kept in the table
 const KEPT = ["Claude Haiku 4.5", "Claude Sonnet 4.6", "Grok-4.5"]
@@ -55,8 +55,7 @@ describe("specOf", () => {
     expect(configModel("gpt-6.2-sol").variants).toEqual({ low: {}, medium: {}, high: {}, xhigh: {}, max: {} })
   })
 
-  test("gpt-6.1-sol-满血版 is a row of its own, though it squashes to gpt-6.1-sol", () => {
-    expect(specOf("gpt-6.1-sol-满血版").name).toBe("gpt-6.1-sol-满血版")
+  test("gpt-6.1-sol is found however it is spelled", () => {
     expect(specOf("gpt-6.1-sol").name).toBe("gpt-6.1-sol")
     expect(specOf("GPT-6.1 Sol").name).toBe("gpt-6.1-sol")
   })
