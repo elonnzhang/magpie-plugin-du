@@ -108,6 +108,13 @@ curl -sS "http://127.0.0.1:<端口>/v1/messages" \
 - **思考档位（`variants`）**：`lib/models.mjs` 已按厂商规格声明支持推理档位的模型（如 `low`、`medium`、`high`、`xhigh`、`max`），可在支持档位切换的客户端或 magpie 路由中选择。
 - **会话粘性**：通过 magpie 发起的 `/v1/messages` 请求会自动注入稳定的 `metadata.user_id`（不破坏原始 JSON 的大整数与转义），满足上游需要固定会话标识的模型（如 Claude / Fable 系列）及前缀缓存命中。
 
+对于一些隐藏模型，需要手动加入
+ -  gpt-6.3-astra-低风控
+ -  gpt-6.2-astra-低风控
+ -  gpt-6.2-sol-低风控
+
+`~/.config/magpie/providers.json#providers["baidu-oneapi"].models[]`
+
 ## 5. 查看额度与用量明细
 
 额度属于用户维度，在多账号下**仅显示在 magpie 标记为「首选」的那个账号卡片上**：
@@ -176,7 +183,7 @@ bun scripts/models-diff.mjs --gateway gw.json --models-dev api.json      # 离�
 | --- | --- | --- |
 | `403`: `is not one of the models ticked for Baidu OneAPI` | 模型未在 magpie 中勾选，请求未进入插件 | 在 magpie 的 Baidu OneAPI 模型列表中勾选该模型 |
 | `503`: `当前分组 default 下模型 … 暂无可用渠道` | 网关已配置该模型，但当前分组的渠道暂时不可用或限流 | 稍后重试或换用其他模型 |
-| `503`: `当前分组 default 下对于模型 … 无可用渠道，请检查模型名是否正确` | 当前账号所属分组未开放该模型（如特定分组的 `-低风险` 模型）或模型名有误 | 核对模型 ID，或切换有权限的账号/模型 |
+| `503`: `当前分组 default 下对于模型 … 无可用渠道，请检查模型名是否正确` | 当前分组未配置该模型，或模型名拼写有误 | 核对模型 ID 拼写，或切换有权限的账号/模型 |
 | `401` 且响应头含 `X-Magpie-Sign-In: expired` | 本地保存的 header 已满 7 天过期，且重签失败 | 检查对应的客户端或 `.env` 配置是否正常，再执行 `magpie plugin login baidu-oneapi` 重登该计费源 |
 | 登录报错 `ducc executable not found or not executable` | 未在 `PATH` 或默认安装目录找到客户端 | 安装对应客户端，或设置 `MAGPIE_DUCC_PATH` / `MAGPIE_DUCX_PATH` |
 | 登录报错 `did not return COMATE_CUSTOM_HEADER` | 客户端未登录或本地登录态已失效 | 单独运行一次 `ducc` 或 `ducx` 完成登录 |
