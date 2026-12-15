@@ -1,0 +1,188 @@
+# 使用说明
+
+本文按实际使用场景说明如何安装插件、登录计费源、调用模型、查看额度、在外部工具中复用凭证以及排查常见问题。环境变量完整清单见 [README.md](../README.md#环境变量)，计费源借用规则见 [docs/SOURCES.md](SOURCES.md)。
+
+## 1. 准备工作
+
+插件支持两种取凭证方式，任选其一即可，也可同时登录多个账号混用：
+
+### 方式 A：通过本地客户端取凭证（`ducc` / `ducx`） 【推荐】
+
+1. 安装并登录 `ducc` 或 `ducx`，确认客户端自身可以正常对话。
+2. 若客户端不在 `PATH` 或默认安装位置（`~/.comate/baidu-cc/bin/ducc`、`~/.comate/.baidu-cx/baidu-cx/bin/ducx`），设置 `MAGPIE_DUCC_PATH` 或 `MAGPIE_DUCX_PATH`。
+
+### 方式 B：不装客户端，直连鉴权服务（`generate-*`）
+
+只要机器上有 Comate 登录态（`~/.comate/login-user/<用户名>`，曾登录过 ducc、ducx、dush 或 Comate 插件即会生成），无需安装客户端二进制：
+
+1. 确认系统已安装 `bash`、`curl`、`jq`。
+2. 在插件目录创建 `.env` 并填入鉴权服务地址与 client token：
+
+   ```sh
+   cp .env.example .env
+   # 编辑 .env，填入 AUTH_PROD 和 CLIENT_TOKEN_PROD（测试环境填 AUTH_TEST 和 CLIENT_TOKEN_TEST）
+   ```
+
+`.env` 已在 `.gitignore` 中忽略，请勿提交；迁移目录或换机器时需重新配置（或通过 `DU_ENV_FILE` 指向固定路径）。
+
+## 2. 安装与确认
+
+从 GitHub 安装：
+
+```sh
+magpie plugin add github:elonnzhang/magpie-plugin-du
+# 如需固定分支、标签或提交：
+magpie plugin add github:elonnzhang/magpie-plugin-du#main
+```
+
+或直接加载本地目录（适合本地修改，保存代码后 magpie 会自动重启插件进程，无需重装）：
+
+```sh
+magpie plugin add /path/to/magpie-plugin-ducc
+```
+
+检查加载状态：
+
+```sh
+magpie plugin list
+```
+
+正常加载后会看到 `baidu-oneapi (Baidu OneAPI, … models)`。
+
+> **注意**：如果 magpie 中已有同名的自定义 provider `baidu-oneapi`，插件的 provider ID 会显示为 `baidu-oneapi-plugin`。删除旧自定义 provider 后会恢复为 `baidu-oneapi`；保留两者时模型前缀需写 `baidu-oneapi-plugin/<模型>`。
+
+## 3. 登录计费源与多账号管理
+
+运行登录命令：
+
+```sh
+magpie plugin login baidu-oneapi
+```
+
+在交互列表中选择一个计费源（也可在 magpie GUI 的「来自插件」区域点击 **Baidu OneAPI** 登录）：
+
+![Baidu OneAPI 登录计费源选择](image.png)
+
+| 登录选项（显示为「签发方 → 计费源」） | 凭证来源 | 网关记录的计费源 | 前置条件 |
+| --- | --- | --- | --- |
+| `ducc → ducc`、`ducx → ducx` | 运行本地 `ducc` 或 `ducx` | `ducc` / `ducx` | 对应客户端已登录 |
+| `gen/ducc → ducc`、`gen/ducx → ducx`、`gen/dush → dush`、`gen/dupi → dupi` | 运行 `scripts/du-generate-auth` 直连鉴权服务 | `ducc` / `ducx` / `dush` / `dupi` | `~/.comate/login-user` 登录态 + `.env` |
+| `ducc → dush`、`ducc → duoc`、`ducc → dupi`、`ducc → ai-worker`、`ducc → ai-search`、`ducc → ai-chat-box`、`ducc → hermes` | 先用 `ducc` 签（失败则用 `ducx`），再将 header 的 `source` 改写为所选源 | 所选的目标源 | `ducc` 或 `ducx` 已登录 |
+| `额度查询(浏览器登录)` | 打开浏览器完成统一认证取 cookie（同时用客户端签一个账号） | 签发客户端自身 | 本地装有 Chrome / Edge / Brave / Chromium |
+
+### 多账号与自动续期机制
+
+- **一源一号**：每个计费源登录一次即生成一个独立账号，名称为 `<用户名> - <计费源>`（如 `zhangjiabin02 - ducc`、`zhangjiabin02 - generate-ducx`）。重复登录同一计费源只会覆盖该账号，不影响其他账号。
+- **轮换与固定首选**：登录多个计费源后，magpie 会在可用账号间调度，某个账号限流或失效时自动切到下一个。想固定走某一个源时，在 magpie 中将该账号设为「首选」，或停用其余账号。
+- **自动续期与重签**：`comate_custom_header` 有效期为 7 天，插件从第 6 天起通过 `auth.refresh` 在后台自动重签；请求遇到网关返回 `401` 或 `403`（且当前凭证不是同一分钟内刚签出的）时，也会自动重签并重试一次。账号之间不共享也不借用彼此的凭证。
+
+## 4. 调用模型
+
+### 勾选可用模型
+
+magpie 默认只转发在 provider 卡片里**已勾选**的模型。首次登录或网关上新模型后，先到 magpie 的 **Baidu OneAPI** 模型列表中勾选需要的模型。
+
+### 模型命名与调用示例
+
+模型标识写作 `baidu-oneapi/<网关模型 ID>`。ID 含空格时注意加引号：
+
+```sh
+# 通过 magpie 启动或配置 agent 时指定模型
+magpie claude "baidu-oneapi/Opus 5.5"
+```
+
+如果通过 HTTP 直接调用本地 magpie 网关（端口与 caller key 位于 `~/.config/magpie/gateway.json` 和 `~/.config/magpie/caller-keys.json`）：
+
+```sh
+curl -sS "http://127.0.0.1:<端口>/v1/messages" \
+  -H "x-api-key: <caller-key>" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "content-type: application/json" \
+  -d '{
+    "model": "baidu-oneapi/DeepSeek-V4.1-Flash-1214",
+    "max_tokens": 1024,
+    "messages": [{"role": "user", "content": "你好"}]
+  }'
+```
+
+- **思考档位（`variants`）**：`lib/models.mjs` 已按厂商规格声明支持推理档位的模型（如 `low`、`medium`、`high`、`xhigh`、`max`），可在支持档位切换的客户端或 magpie 路由中选择。
+- **会话粘性**：通过 magpie 发起的 `/v1/messages` 请求会自动注入稳定的 `metadata.user_id`（不破坏原始 JSON 的大整数与转义），满足上游需要固定会话标识的模型（如 Claude / Fable 系列）及前缀缓存命中。
+
+## 5. 查看额度与用量明细
+
+额度属于用户维度，在多账号下**仅显示在 magpie 标记为「首选」的那个账号卡片上**：
+
+1. **本月总额度（免浏览器登录）**：只要账号 header 里带有用户名，插件直接从公开接口读取本月总额度与已用/剩余金额，开箱即用。
+2. **今日、本周及各客户端花费明细（需一次浏览器登录）**：
+   - 运行 `magpie plugin login baidu-oneapi`，选择 `额度查询(浏览器登录)`。
+   - 在弹出的独立浏览器窗口中完成统一认证登录，检测到登录成功后窗口会自动关闭。
+   - 捕获的 cookie 保存在 `~/.config/magpie/plugin/baidu-oneapi/quota-cookies.json`（权限 `0600`），所有账号共用。短期会话失效时插件会自动跟随 SSO 重定向续期；直到长期统一认证 cookie 彻底过期时，按同样步骤重登一次即可。
+3. **已用 / 剩余（Used / Left）切换**：跟随 magpie 设置里的 Used / Left 开关自动切换本月额度的已用与剩余视图，今日/本周及客户端花费占比条保持正向显示。
+
+## 6. 在外部脚本或工具中单独获取凭证
+
+不经过 magpie、想在其他 CLI 或脚本里直接调用 OneAPI 时，可以使用仓库自带的两套独立工具：
+
+### 带本地缓存与并发锁：`scripts/du-env`
+
+首次调用时运行客户端取凭证并缓存到 `~/.cache/du-env/credentials.<来源>.json`（权限 `0600`），有效期内直接读缓存，多进程并发调用由文件锁串行化：
+
+```sh
+./scripts/du-env pair             # 输出 {"token":"...","header":"..."}（推荐一次取出，保证配对）
+./scripts/du-env token            # 仅输出 token
+./scripts/du-env header           # 仅输出 comate_custom_header
+./scripts/du-env refresh          # 强制重签并更新缓存，无标准输出
+./scripts/du-env pair ducx        # 指定来源：ducc（默认）、ducx 或 dush
+```
+
+- 没有安装 `jq` 的环境可改用 Node.js 版 `./scripts/du-env.node`，参数与缓存文件完全通用。
+- 同时需要 token 和 header 时请使用 `pair` 一次性解出，避免两次命令之间恰好触发刷新导致不配对：
+
+  ```sh
+  pair="$(./scripts/du-env pair ducc)"
+  token="$(jq -r '.token' <<<"$pair")"
+  header="$(jq -r '.header' <<<"$pair")"
+  ```
+
+- 设置 `DU_ENV_HEADER_TTL=<秒>` 可缩短缓存复用时间（设为 `0` 则每次重取）。
+
+### 免客户端直取：`scripts/du-generate-auth`
+
+使用 `.env` 和 `~/.comate/login-user` 直接向鉴权服务换取凭证（约 0.2s，不落盘缓存）：
+
+```sh
+bash scripts/du-generate-auth token ducc     # 输出 modelToken
+bash scripts/du-generate-auth header ducx    # 输出 comate_custom_header
+bash scripts/du-generate-auth json dupi      # 输出 {"username","modelToken","header","sessionKey"}
+```
+
+第二个参数支持 `ducc`（默认）、`ducx`、`dush`、`dupi`。多登录态时用 `BAIDU_CC_USERNAME` 指定账号，测试环境设 `BAIDU_CC_SERVER_ENV=test`，鉴权服务返回 `426` 时用 `DU_VERSION` 覆盖客户端版本号。
+
+## 7. 更新模型表
+
+网关上下线模型后，可对比当前网关模型列表、`models.dev` 与 `lib/models.mjs`：
+
+```sh
+bun run models:diff
+bun scripts/models-diff.mjs --source ducx                                # 换用其他来源凭证查询
+bun scripts/models-diff.mjs --gateway gw.json --models-dev api.json      # 离线对比已保存的 JSON
+```
+
+脚本只打印差异与可直接粘贴的建议行，不自动改写文件。网关刚上线、尚未写入 `lib/models.mjs` 的模型仍可正常使用，插件会以默认规格（200K 上下文、32K 输出、纯文本输入）兜底。
+
+## 8. 常见问题排查
+
+| 现象 / 报错 | 原因 | 解决办法 |
+| --- | --- | --- |
+| `403`: `is not one of the models ticked for Baidu OneAPI` | 模型未在 magpie 中勾选，请求未进入插件 | 在 magpie 的 Baidu OneAPI 模型列表中勾选该模型 |
+| `503`: `当前分组 default 下模型 … 暂无可用渠道` | 网关已配置该模型，但当前分组的渠道暂时不可用或限流 | 稍后重试或换用其他模型 |
+| `503`: `当前分组 default 下对于模型 … 无可用渠道，请检查模型名是否正确` | 当前账号所属分组未开放该模型（如特定分组的 `-低风险` 模型）或模型名有误 | 核对模型 ID，或切换有权限的账号/模型 |
+| `401` 且响应头含 `X-Magpie-Sign-In: expired` | 本地保存的 header 已满 7 天过期，且重签失败 | 检查对应的客户端或 `.env` 配置是否正常，再执行 `magpie plugin login baidu-oneapi` 重登该计费源 |
+| 登录报错 `ducc executable not found or not executable` | 未在 `PATH` 或默认安装目录找到客户端 | 安装对应客户端，或设置 `MAGPIE_DUCC_PATH` / `MAGPIE_DUCX_PATH` |
+| 登录报错 `did not return COMATE_CUSTOM_HEADER` | 客户端未登录或本地登录态已失效 | 单独运行一次 `ducc` 或 `ducx` 完成登录 |
+| magpie 运行在沙箱 `HOME` 下导致找不到 `~/.comate` | 子进程继承了沙箱 `HOME` | 设置 `MAGPIE_ONEAPI_HOME` 指向真实用户主目录 |
+| `generate-*` 报错 `AUTH_PROD and CLIENT_TOKEN_PROD not set` | 未创建 `.env` 或缺少必填项 | 按「准备工作」复制 `.env.example` 为 `.env` 并填好，或检查 `DU_ENV_FILE` |
+| `generate-*` 报错 `multiple accounts in …` | `~/.comate/login-user` 下存在多个账号文件 | 设置 `BAIDU_CC_USERNAME=<用户名>` 指定要使用的账号 |
+| `generate-*` 报错 `jwt/model returned {"code":426,…}` | 默认上报的客户端版本号低于服务端最低要求 | 设置 `DU_VERSION=<新版本号>` 后重试 |
+| 额度卡片只有本月总额度，没有今日/本周明细 | 尚未执行「额度查询」浏览器登录，或旧 cookie 已失效 | 运行 `magpie plugin login baidu-oneapi` 选择 `额度查询(浏览器登录)` |
+| 额度登录报错 `no Chrome/Edge/Brave/Chromium found` | 默认路径下未找到受支持的 Chromium 系浏览器 | 安装浏览器，或设置 `MAGPIE_ONEAPI_BROWSER` 指向浏览器可执行文件 |

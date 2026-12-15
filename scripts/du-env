@@ -76,13 +76,17 @@ normalize='["agentId","branch","commitId","os","repo","source","username","x-sou
   | .repo = "" | .branch = "" | .commitId = ""
   | to_entries | sort_by(.key) | from_entries'
 decode_header() {
-  local raw=${1%,} decoded
-  if decoded=$(jq -ce "$normalize" <<< "$raw" 2>/dev/null); then
-    printf '%s\n' "$decoded"
-  else
-    decoded=$(jq -Rer '("\"" + . + "\"") | fromjson' <<< "$raw" 2>/dev/null) || return 1
-    jq -ce "$normalize" <<< "$decoded" 2>/dev/null
-  fi
+  jq -Rce '
+    first(
+      capture("(?i)COMATE_CUSTOM_HEADER(?:\\s*[:=]\\s*|\\s+)(?<v>.*)$").v
+      | sub("^\\s+"; "") | sub("[,\\s]+$"; "")
+      | if startswith("\u0027") and endswith("\u0027") and length >= 2 then .[1:-1] else . end
+      | (try (fromjson | strings) catch empty), .
+      | sub("(?i)^comate_custom_header\\s*[:=]\\s*"; "")
+      | ., (try (("\"" + . + "\"") | fromjson) catch empty), (try ((gsub("\\\\\\\\"; "\\") | "\"" + . + "\"") | fromjson) catch empty)
+      | try ('"$normalize"') catch empty
+    )
+  ' <<< "$1" 2>/dev/null
 }
 
 # Bash job control creates a process group for the background signer even
@@ -100,7 +104,7 @@ capture() {
   ) </dev/null >"$fifo" &
   child_pid=$!
   deadline=$((SECONDS + 60))
-  local raw='' token='' header=''
+  local raw='' token='' header='' candidate=''
   while :; do
     remaining=$((deadline - SECONDS))
     [ "$remaining" -gt 0 ] || break
@@ -110,10 +114,18 @@ capture() {
     if [ "$mode" = debug ]; then
       line=${line%$'\r'}
       case "$line" in
-        *'Setting DUCC_AUTH_TOKEN environment variable to '*) token=${line##*Setting DUCC_AUTH_TOKEN environment variable to } ;;
-        *'ONEAPI_AUTH_TOKEN: '*) token=${line##*ONEAPI_AUTH_TOKEN: } ;;
-        *'comate_custom_header:'*) header=$(decode_header "${line#*comate_custom_header:}") || header= ;;
-        *'COMATE_CUSTOM_HEADER: '*) header=$(decode_header "${line#*COMATE_CUSTOM_HEADER: }") || header= ;;
+        *'Setting DUCC_AUTH_TOKEN environment variable to '*)
+          token=${line##*Setting DUCC_AUTH_TOKEN environment variable to }
+          token=${token#"${token%%[![:space:]]*}"}
+          token=${token%%[[:space:]]*} ;;
+        *'ONEAPI_AUTH_TOKEN'*':'*)
+          token=${line##*ONEAPI_AUTH_TOKEN*:}
+          token=${token#"${token%%[![:space:]]*}"}
+          token=${token%%[[:space:]]*} ;;
+      esac
+      case "$line" in
+        *[cC][oO][mM][aA][tT][eE]_[cC][uU][sS][tT][oO][mM]_[hH][eE][aA][dD][eE][rR]*)
+          if candidate=$(decode_header "$line"); then header=$candidate; fi ;;
       esac
       if [ "$status" -le 1 ] && [ -n "$token" ] && [ -n "$header" ]; then
         printf '%s\n%s\n' "$token" "$header" | jq -Rsc 'split("\n") | {token: .[0], header: .[1]}'
@@ -136,6 +148,7 @@ capture() {
 sign_pair() {
   local bin path
   set -m
+  if [ -n "${MAGPIE_ONEAPI_HOME:-}" ]; then export HOME="$MAGPIE_ONEAPI_HOME"; fi
   unset DUCC_AUTH_TOKEN ONEAPI_AUTH_TOKEN COMATE_CUSTOM_HEADER COMATE_AUTH_TOKEN DUCC_SESSION_KEY \
     BAIDU_CC_PLATFORM_TOKEN CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR
   case "$source_name" in

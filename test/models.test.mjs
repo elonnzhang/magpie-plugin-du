@@ -86,6 +86,11 @@ describe("specOf", () => {
       efforts: ["low", "medium", "high", "xhigh", "max"],
       input: ["text", "image", "audio", "pdf"],
     })
+    // squashed spellings pick the base model, not its -低风险 row; exact ids keep their own
+    expect(specOf("GPT-6.3 Astra").name).toBe("gpt-6.3-astra")
+    expect(specOf("GPT-6.2 Sol").name).toBe("gpt-6.2-sol")
+    expect(specOf("gpt-6.3-astra-低风险").name).toBe("gpt-6.3-astra-低风险")
+    expect(specOf("gpt-6.2-sol-低风险").name).toBe("gpt-6.2-sol-低风险")
   })
 })
 

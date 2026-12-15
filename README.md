@@ -4,6 +4,8 @@ Baidu OneAPI 的 magpie 插件 provider（`baidu-oneapi`）。每个请求带上
 
 ## 安装和登录
 
+按场景整理的详细使用步骤与排障手册见 [docs/USAGE.md](docs/USAGE.md)。
+
 ```sh
 magpie plugin add github:elonnzhang/magpie-plugin-du   # 或本地目录；固定版本加 #<ref>
 magpie plugin login baidu-oneapi                         # 选计费源，或「额度查询」
@@ -11,12 +13,14 @@ magpie plugin login baidu-oneapi                         # 选计费源，或「
 
 模型写作 `baidu-oneapi/<model>`，例如 `baidu-oneapi/Opus 5.5`。
 
+![Baidu OneAPI 登录计费源选择](docs/image.png)
+
 | 选项 | 怎么取 header | 需要什么 |
 | --- | --- | --- |
 | `ducc`、`ducx` | 运行对应客户端 | 客户端已登录、能用 |
 | `generate-ducc`、`generate-ducx`、`generate-dush`、`generate-dupi` | `scripts/du-generate-auth` 向鉴权服务取，计费记为对应的 agent | `~/.comate/login-user` 下的登录态；`bash`、`curl`、`jq`；插件目录里 `cp .env.example .env` 后填好 |
 | 其他源（`dush`、`hermes`、`duoc` 等） | 用 ducc 签（签不了用 ducx），只把 `source` 改成所选的源 | 同 ducc/ducx |
-| 额度查询 | 打开浏览器走统一认证，取 cookie，用来显示今日、本周和各客户端的用量 | Chrome、Edge 或 Chromium |
+| 额度查询 | 打开浏览器走统一认证，取 cookie，用来显示今日、本周和各客户端的用量 | Chrome、Edge、Brave 或 Chromium |
 
 借用 header 的规则（哪些源能借、`untrusted` 和来源为空的不算）见 `docs/SOURCES.md`。
 

@@ -92,7 +92,7 @@ if [ -z "$login_user" ]; then
   esac
 fi
 [ -f "$LOGIN_DIR/$login_user" ] || die "no login token at $LOGIN_DIR/$login_user"
-jwt="$(tr -d '\n' <"$LOGIN_DIR/$login_user")"
+jwt="$(tr -d '\r\n' <"$LOGIN_DIR/$login_user")"
 [ -n "$jwt" ] || die "login token is empty in $LOGIN_DIR/$login_user"
 
 # 凭证经 stdin 交给 curl（-K -），不出现在命令行参数里，ps 看不到
@@ -107,8 +107,9 @@ resp="$(printf 'header = %s\ndata-urlencode = %s\n' "$(curl_quote "x-auth-client
   --data-urlencode "version=$agent_version" \
   --data-urlencode "agent=$agent" \
   --data-urlencode "authTokenType=jwt_token")" || die "auth server unreachable: $AUTH"
-read -r code username model_token < <(printf '%s' "$resp" |
-  jq -r '[.code // 0, .userName // .username // "", .modelToken // ""] | @tsv')
+fields="$(jq -er '[(.code // 0 | tostring), (.userName // .username // ""), (.modelToken // "")] | join("\u001f")' <<<"$resp" 2>/dev/null)" ||
+  die "jwt/model returned invalid JSON"
+IFS=$'\x1f' read -r code username model_token _ <<<"${fields}"$'\x1f'
 [ "$code" = 200 ] || die "jwt/model returned $(jq -c '{code, message, requestId}' <<<"$resp")$( [ "$code" = 426 ] && echo "（客户端版本过低，试 DU_VERSION=<新版本>）")"
 [ -n "$model_token" ] || die "jwt/model returned empty modelToken"
 [ -n "$username" ] || die "jwt/model returned empty username"
@@ -116,8 +117,9 @@ read -r code username model_token < <(printf '%s' "$resp" |
 # 换签名（服务端签发，客户端不参与计算）
 resp="$(printf 'header = %s\nheader = %s\n' "$(curl_quote "x-auth-client-token: $CLIENT_TOKEN")" "$(curl_quote "x-api-key: $model_token")" |
   curl -sS --max-time 20 -K - -X POST "$AUTH/api/rest/v1/source-auth/$agent/generate")" || die "auth server unreachable: $AUTH"
-read -r sig_version timestamp signature session_key < <(printf '%s' "$resp" |
-  jq -r '[.data."x-source-auth-version" // .data.version // "", .data.timestamp // "", .data.signature // "", .data.sessionKey // ""] | @tsv')
+fields="$(jq -er '[(.data."x-source-auth-version" // .data.version // ""), (.data.timestamp // ""), (.data.signature // ""), (.data.sessionKey // "")] | join("\u001f")' <<<"$resp" 2>/dev/null)" ||
+  die "source-auth returned invalid JSON"
+IFS=$'\x1f' read -r sig_version timestamp signature session_key _ <<<"${fields}"$'\x1f'
 [ -n "$signature" ] || die "source-auth returned $(jq -c '{code, message, requestId}' <<<"$resp")"
 
 # git 信息（只填 repo/commitId/branch，与 ducc/ducx/dush 一致）

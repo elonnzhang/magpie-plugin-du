@@ -59,7 +59,7 @@ describe("the package", () => {
 describe("the README and the agents' instructions", () => {
   const readme = read("README.md")
   // the agents' file, by the name agents look for at a repository's root
-  const docs = ["README.md", ["AGENTS", "md"].join(".")].filter((f) => existsSync(join(ROOT, f)))
+  const docs = ["README.md", "docs/USAGE.md", ["AGENTS", "md"].join(".")].filter((f) => existsSync(join(ROOT, f)))
 
   test("name only paths that exist", () => {
     for (const doc of docs) {
@@ -106,7 +106,9 @@ describe("every file kept in git", () => {
   test("ends with one newline, no blank lines after it", () => {
     const files = Bun.spawnSync(["git", "ls-files"], { cwd: ROOT }).stdout.toString().split("\n").filter(Boolean)
     for (const f of files.filter((f) => existsSync(join(ROOT, f)))) {
-      const text = read(f)
+      const raw = readFileSync(join(ROOT, f))
+      if (raw.includes(0)) continue
+      const text = raw.toString("utf8")
       if (text) expect(/[^\n]\n$/.test(text), f).toBe(true)
     }
   })

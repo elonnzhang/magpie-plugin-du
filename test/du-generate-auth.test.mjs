@@ -9,12 +9,14 @@ const have = Bun.which("curl") && Bun.which("jq")
 const it = have ? test : test.skip
 
 const seen = []
+let reply
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   async fetch(req) {
     const url = new URL(req.url)
     seen.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), client: req.headers.get("x-auth-client-token"), key: req.headers.get("x-api-key") })
+    if (reply) return reply(url)
     if (url.pathname === "/api/rest/v1/jwt/model") return Response.json({ code: 200, userName: "u", modelToken: "mt-1" })
     if (url.pathname.startsWith("/api/rest/v1/source-auth/")) return Response.json({ data: { "x-source-auth-version": "v2", timestamp: "2026-11-18T10:26Z", signature: "sig", sessionKey: "sk" } })
     return new Response("no", { status: 404 })
@@ -29,6 +31,7 @@ beforeEach(() => {
   mkdirSync(join(dir, "home", ".comate", "login-user"), { recursive: true })
   writeFileSync(join(dir, "home", ".comate", "login-user", "alice"), "Bearer-jwt-abc\n")
   seen.length = 0
+  reply = undefined
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -117,6 +120,30 @@ describe("du-generate-auth reads its addresses and tokens from .env", () => {
     expect(r.stderr).toBe(`du-generate-auth: AUTH_PROD and CLIENT_TOKEN_PROD not set; put them in ${file} (template: .env.example)\n`)
     expect((await run(["token"], { DU_ENV_FILE: join(dir, "absent"), BAIDU_CC_SERVER_ENV: "test" })).stderr).toContain("AUTH_TEST and CLIENT_TOKEN_TEST not set")
     expect(seen).toHaveLength(0)
+  })
+
+  it("keeps fields aligned when optional ones are empty or username has spaces, strips CRLF from login token, and reports invalid JSON", async () => {
+    writeFileSync(join(dir, "home", ".comate", "login-user", "alice"), "Bearer-jwt-crlf\r\n")
+    reply = (url) =>
+      url.pathname === "/api/rest/v1/jwt/model"
+        ? Response.json({ code: 200, userName: "alice smith", modelToken: "mt-space" })
+        : Response.json({ data: { timestamp: "2026-12-15T04:00Z", signature: "sig-only" } })
+    const r = await run(["json", "ducc"], { DU_ENV_FILE: envFile(good()) })
+    expect(r).toMatchObject({ status: 0, stderr: "" })
+    expect(seen[0].query.accessToken).toBe("Bearer-jwt-crlf")
+    const out = JSON.parse(r.stdout)
+    expect(out).toMatchObject({ username: "alice smith", modelToken: "mt-space", sessionKey: "" })
+    expect(JSON.parse(out.header)).toMatchObject({
+      username: "alice smith",
+      "x-source-auth-version": "",
+      "x-source-auth-timestamp": "2026-12-15T04:00Z",
+      "x-source-auth-signature": "sig-only",
+    })
+
+    reply = () => new Response("<html>502 Bad Gateway</html>", { status: 200 })
+    const bad = await run(["token"], { DU_ENV_FILE: envFile(good()) })
+    expect(bad.status).toBe(1)
+    expect(bad.stderr).toContain("invalid JSON")
   })
 })
 

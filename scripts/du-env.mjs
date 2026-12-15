@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { issuedAt, sanitizeHeader } from "../lib/header.mjs"
 import { writeAtomic } from "../lib/paths.mjs"
-import { probe, run } from "../lib/probe.mjs"
+import { clientHome, probe, run } from "../lib/probe.mjs"
 
 const usage = "usage: du-env.node <token|header|pair|refresh> [ducc|ducx|dush]"
 const validity = 7 * 24 * 3600
@@ -14,7 +14,8 @@ const cacheDir = join(home, ".cache", "du-env")
 process.umask(0o077)
 
 function signerEnv() {
-  const env = { ...process.env, MAGPIE_ONEAPI_HOME: home }
+  const realHome = clientHome()
+  const env = { ...process.env, MAGPIE_ONEAPI_HOME: realHome, HOME: realHome }
   for (const name of ["DUCC_AUTH_TOKEN", "ONEAPI_AUTH_TOKEN", "COMATE_CUSTOM_HEADER", "COMATE_AUTH_TOKEN", "DUCC_SESSION_KEY",
     "BAIDU_CC_PLATFORM_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR"]) delete env[name]
   return env
@@ -29,7 +30,7 @@ async function dush(env) {
       result = await run("dush", ["bootstrap"], options)
     } catch (error) {
       if (error.code !== "ENOENT") throw error
-      const script = join(home, ".comate", ".dush", "plugin", "node_modules", "@baidu", "dush", "bin", "dush.js")
+      const script = join(env.MAGPIE_ONEAPI_HOME, ".comate", ".dush", "plugin", "node_modules", "@baidu", "dush", "bin", "dush.js")
       result = await run(process.execPath, [script, "bootstrap"], options)
     }
     if (!result.timedOut && result.code === 0) {

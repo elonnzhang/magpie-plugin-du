@@ -53,9 +53,10 @@ function devLookup(api) {
 // rowOf is a models.dev entry as a MODELS row: [id, name, context, efforts, input, output]
 function rowOf(id, m) {
   const values = (m.reasoning_options ?? []).filter((o) => o.type === "effort").flatMap((o) => o.values ?? [])
+  const name = m.name?.endsWith(id) ? m.name : /^Claude /i.test(m.name) && /^(Opus|Fable)\b/i.test(id) ? `Claude ${id}` : id
   return [
     id,
-    m.name?.endsWith(id) ? m.name : id,
+    name,
     m.limit?.context ?? 0,
     EFFORTS.filter((e) => values.includes(e)),
     INPUTS.filter((i) => m.modalities?.input?.includes(i)),

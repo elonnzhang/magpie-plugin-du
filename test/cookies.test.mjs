@@ -25,5 +25,9 @@ describe("the cookies kept", () => {
     expect(await readCookies(env)).toBeNull()
     writeFileSync(cookieFile(env), "not json")
     expect(await readCookies(env)).toBeNull()
+    const tilde = { HOME: dir, MAGPIE_ONEAPI_DATA_DIR: "~/tilde-data" }
+    await writeCookies(jar, tilde)
+    expect(cookieFile(tilde)).toBe(join(dir, "tilde-data", "quota-cookies.json"))
+    expect(await readCookies(tilde)).toEqual(jar)
   })
 })

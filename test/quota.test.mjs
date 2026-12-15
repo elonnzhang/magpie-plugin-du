@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, quotaLeft, shapeQuota } from "../lib/quota.mjs"
+import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, findBrowser, quotaLeft, shapeQuota } from "../lib/quota.mjs"
 
 // a stand-in panel: records what it was asked, answers as the test says
 const seen = []
@@ -284,7 +284,7 @@ describe("cookies across the SSO's hosts", () => {
   })
 
   test("a cookie the server clears is dropped, one it sets is carried on and handed back", async () => {
-    const asks = serve((u) => (u.pathname === "/hop" ? ok() : redirect("https://oneapi.baidu-int.com/hop", "session=; Max-Age=0; Path=/", "fresh=1; Path=/", "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")))
+    const asks = serve((u) => (u.pathname === "/hop" ? ok() : redirect("https://oneapi.baidu-int.com/hop", "session=; Max-Age=0; Path=/", "fresh=1; Max-Age=not-a-number; Path=/", "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")))
     let got
     await fetchQuota(jar, { env: panel, onJar: (j) => (got = j) })
     expect(asks[1].cookie).toBe("UUAP_P_TOKEN=t; fresh=1")
@@ -357,5 +357,11 @@ describe("captureCookies", () => {
   test("a browser that never opens DevTools times out, and its profile is gone too", async () => {
     await expect(captureCookies({ env: browser("#!/bin/sh\nsleep 30\n"), timeoutMs: 600 })).rejects.toThrow("did not start")
     expect(profiles()).toEqual([])
+  })
+
+  test("findBrowser expands ~/ against MAGPIE_ONEAPI_HOME or HOME", async () => {
+    const b = browser("#!/bin/sh\nexit 0\n")
+    expect(await findBrowser({ HOME: dir, MAGPIE_ONEAPI_BROWSER: "~/browser" })).toBe(b.MAGPIE_ONEAPI_BROWSER)
+    expect(await findBrowser({ HOME: "/nowhere", MAGPIE_ONEAPI_HOME: dir, MAGPIE_ONEAPI_BROWSER: "~/browser" })).toBe(b.MAGPIE_ONEAPI_BROWSER)
   })
 })

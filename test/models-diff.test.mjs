@@ -47,3 +47,13 @@ test("says so when the table agrees, and fails with why when a file can't be rea
   expect(await p.exited).toBe(1)
   expect(await new Response(p.stderr).text()).toStartWith("models-diff: ")
 })
+
+test("prefixes Claude for short Opus and Fable gateway ids even with a Chinese suffix", async () => {
+  const gateway = { data: [{ id: "Fable 5.3 尝鲜" }] }
+  const api = {
+    anthropic: { models: { "claude-fable-5-3": { id: "claude-fable-5-3", name: "Claude Fable 5.3", limit: { context: 1000000, output: 128000 }, modalities: { input: ["text", "image", "pdf"] }, reasoning_options: effort(["low", "high", "max"]) } } },
+  }
+  const r = await diff(gateway, api)
+  expect(r.status).toBe(0)
+  expect(r.stdout).toContain('  ["Fable 5.3 尝鲜", "Claude Fable 5.3 尝鲜", 1000000, ["low", "high", "max"], ["text", "image", "pdf"], 128000],')
+})

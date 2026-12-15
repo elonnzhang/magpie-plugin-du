@@ -130,6 +130,26 @@ printf '%s\\n' 'ONEAPI_AUTH_TOKEN: token-${source}' >&2
       expect(inherited.filter((name) => name in seen)).toEqual([])
     }
   })
+
+  test("honors MAGPIE_ONEAPI_HOME and keeps the last valid header when trailing debug output is malformed", async () => {
+    const realHome = mkdtempSync(join(home, "real-home-"))
+    const signer = join(realHome, ...CLIENTS.ducc.home)
+    mkdirSync(dirname(signer), { recursive: true })
+    const raw = JSON.stringify({ source: "ducc", username: "sandboxed", "x-source-auth-timestamp": timestamp() })
+    const quoted = JSON.stringify(`comate_custom_header:${raw}`)
+    writeFileSync(signer, `#!/bin/sh
+printf '%s\\n' 'COMATE_CUSTOM_HEADER = ${quoted}' >&2
+printf '%s\\n' 'COMATE_CUSTOM_HEADER: not-json' >&2
+printf '%s\\n' 'ONEAPI_AUTH_TOKEN:   tok-sandbox   ' >&2
+exit 1
+`, { mode: 0o700 })
+    env.MAGPIE_ONEAPI_HOME = realHome
+    delete env.MAGPIE_DUCC_PATH
+    env.PATH = ["/usr/bin", "/bin"].join(delimiter)
+    const out = await invoke("pair", "ducc")
+    expect(out.status).toBe(0)
+    expect(JSON.parse(out.stdout)).toEqual({ token: "tok-sandbox", header: sanitizeHeader(raw) })
+  })
 })
 
 test("both CLI implementations serialize cold reads of the same cache", async () => {

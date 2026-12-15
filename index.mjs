@@ -20,7 +20,7 @@ import { messageSessionBody, SESSION_HEADER } from "./lib/message-session.mjs"
 import { MODELS, configModel, providerModel } from "./lib/models.mjs"
 import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
-import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
+import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, panelBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
 import { clientUA } from "./lib/user-agent.mjs"
 
 // provider is the plugin's name, the one magpie uses to find it in its
@@ -69,7 +69,7 @@ const BILLABLE = [...REAL, ...BORROWABLE]
 // claude-cli is only ever ducc's.
 const agentOf = (source) => GENERATED[source] ?? source
 // sign has a source sign a new header: through its client or du-generate-auth.
-const sign = (source) => (GENERATED[source] ? generate(source) : probe(source))
+const sign = (source) => (GENERATED[source] ? generate(source) : probe(source, { stopOnCredentials: true }))
 // the sign-in choice that captures the quota cookies instead of a source.
 const QUOTA_CHOICE = "__quota__"
 // the name of an account whose header carried no username; the quota panel is
@@ -248,7 +248,9 @@ async function send(state, client, getAuth, input, init = {}) {
   const url = request?.url ?? String(input)
   const withSession = session && method.toUpperCase() === "POST" &&
     /\/messages\/?$/.test(url.split(/[?#]/, 1)[0]) && !headers.has("content-encoding")
-  const body = withSession && init.body == null && request?.body ? await request.clone().arrayBuffer() : init.body
+  const body = init.body == null && request?.body ? await request.clone().arrayBuffer()
+    : init.body instanceof ReadableStream ? await new Response(init.body).arrayBuffer()
+    : init.body
   const go = (cur) => {
     const outgoingHeaders = new Headers(headers)
     const outgoingBody = withSession ? messageSessionBody(body, session, cur.accountId ?? cur.source) : body
@@ -265,18 +267,24 @@ async function send(state, client, getAuth, input, init = {}) {
   }
   const res = await go(auth)
   if (res.status !== 401 && res.status !== 403) return res
-  // a header signed this minute has no newer one to give way to (its timestamp is
-  // to the minute): signing again would only fail and set the source's backoff
-  if (issuedOfCred(auth) >= Date.now() - (Date.now() % 60e3)) return res
-  // turned away: signed anew, and sent once more unless that is the very header
-  // the gateway just refused (the client's cache, its auth server being down)
+  // another request in flight may already have renewed and saved newer credentials
   let next
-  try {
-    next = await renew(state, client, auth)
-  } catch {
-    return res
+  const latest = await current(client, getAuth)
+  if (canSend(latest) && !expiredCred(latest) && (latest.header !== auth.header || latest.access !== auth.access)) {
+    next = latest
+  } else {
+    // a header signed this minute has no newer one to give way to (its timestamp is
+    // to the minute): signing again would only fail and set the source's backoff
+    if (issuedOfCred(auth) >= Date.now() - (Date.now() % 60e3)) return res
+    // turned away: signed anew, and sent once more unless that is the very header
+    // the gateway just refused (the client's cache, its auth server being down)
+    try {
+      next = await renew(state, client, auth)
+    } catch {
+      return res
+    }
+    if (next.header === auth.header && next.access === auth.access) return res
   }
-  if (next.header === auth.header && next.access === auth.access) return res
   let again
   try {
     again = await go(next)
@@ -386,6 +394,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         name: "Baidu OneAPI",
         npm: NPM,
         api: baseURL(),
+        website: panelBase(),
         models: Object.fromEntries(MODELS.map(([id]) => [id, configModel(id)])),
       }
     },
@@ -418,34 +427,40 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       // and without them, or once they no longer sign in, the card is the
       // month's quota alone. A header with no username leaves the quota to the
       // cookies too, so then it asks magpie for that sign-in.
-      async usage(getAuth) {
+      async usage(getAuth, provider, options) {
         const auth = await current(client, getAuth)
         if (!isAccount(auth)) return {}
         // the quota is the user's, the same on every account: shown on the one magpie
         // marks preferred (lib/preferred.mjs), the others have none
-        if (!(await isPreferred(PROVIDER, auth.accountId))) return {}
+        if (!(await isPreferred(provider?.id || PROVIDER, auth.accountId))) return {}
         const username = fieldOf(auth.header, "username")
         // a missing or lapsed quota login is the quota's trouble, not the account's:
         // its token is fine, and magpie stops asking an account it was told is signed out
         const kept = await readCookies()
         if (!username && !kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
+        const signal = options?.signal
         try {
           // each ask goes on from the cookies the one before left: the SSO
           // re-mints the session on a redirect only once
           let jar = kept
           const onJar = (grown) => (jar = grown)
-          // with no username ask the panel by cookie alone, which the SSO ties
-          // to the signed-in user
-          const data = username ? await fetchMonthQuota({ username, token: auth.access }) : await fetchQuota(jar, { onJar })
-          // today, the week and the month by model come from one ask of the
-          // statistics; failing, they leave the month's quota, not the card
           const range = dayRange()
-          const stats = !kept
-            ? null
-            : await fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar }).catch((e) => {
-                if (e?.expired && !username) throw e
-                return null
-              })
+          const askStats = () =>
+            !kept
+              ? Promise.resolve(null)
+              : fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar, signal }).catch((e) => {
+                  if (e?.expired && !username) throw e
+                  return null
+                })
+          // with a username, the open API takes no cookies and runs alongside the
+          // statistics; with none, quota_info runs first so its redirect re-mints once
+          let data, stats
+          if (username) {
+            ;[data, stats] = await Promise.all([fetchMonthQuota({ username, token: auth.access, signal }), askStats()])
+          } else {
+            data = await fetchQuota(jar, { onJar, signal })
+            stats = await askStats()
+          }
           if (kept && !sameJar(kept, jar)) await keepCookies(jar)
           // magpie names the account on its card from `user`: the account's own name, not the panel's
           return { ...shapeQuota(data, { stats, range, left: quotaLeft() }), user: auth.accountId, signIn: "kept" }
@@ -475,12 +490,16 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
     provider: {
       id: PROVIDER,
       // runs once for each account, with its own login
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, signal } = {}) {
         const acc = upgraded(auth)
         if (!canSend(acc)) return provider.models
         let list
         try {
-          const res = await fetch(`${baseURL()}/models`, { headers: { ...credentials(acc), "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(10_000) })
+          const timeout = AbortSignal.timeout(10_000)
+          const res = await fetch(`${baseURL()}/models`, {
+            headers: { ...credentials(acc), "anthropic-version": "2023-06-01" },
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          })
           if (!res.ok) return provider.models
           const body = await res.json()
           list = body?.data ?? body?.models

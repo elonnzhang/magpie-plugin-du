@@ -737,6 +737,62 @@ describe("requests", () => {
     expect(p.stored.auth.access).toBe("token-2")
   })
 
+  test("a Request or stream body without a session header still retries cleanly on a 401", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const first = p.stored.auth.header
+    answer = (_req, h) => (h.comate_custom_header === first ? Response.json({ error: "bad" }, { status: 401 }) : Response.json({ ok: true }))
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const payload = JSON.stringify({ model: "gpt-6.3-astra", input: "hi" })
+    const res1 = await o.fetch(new Request(`${o.baseURL}/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: payload }))
+    expect(res1.status).toBe(200)
+    expect(seen.map((r) => [r.headers["x-api-key"], r.body])).toEqual([["token-1", payload], ["token-2", payload]])
+
+    // ReadableStream body on a fresh 401 retry
+    seen.length = 0
+    const second = p.stored.auth.header
+    p.stored.auth.expires = Date.now() + 6 * DAY // issued > 1m ago so a 401 may renew
+    answer = (_req, h) => (h.comate_custom_header === second ? Response.json({ error: "bad" }, { status: 401 }) : Response.json({ ok: true }))
+    set("ts", minute(Date.now() + 120e3))
+    set("token", "token-3")
+    const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(payload)); c.close() } })
+    const res2 = await o.fetch(`${o.baseURL}/responses`, { method: "POST", body: stream, duplex: "half" })
+    expect(res2.status).toBe(200)
+    expect(seen.map((r) => [r.headers["x-api-key"], r.body])).toEqual([["token-2", payload], ["token-3", payload]])
+  })
+
+  test("a second in-flight 401 reuses credentials another request already renewed, without running the client again", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const stale = p.stored.auth.header
+    let releaseFirst
+    const holdFirst = new Promise((r) => (releaseFirst = r))
+    let firstSeenResolve
+    const firstSeen = new Promise((r) => (firstSeenResolve = r))
+    let hits = 0
+    answer = async (_req, h) => {
+      if (h.comate_custom_header !== stale) return Response.json({ ok: true })
+      if (++hits === 2) {
+        firstSeenResolve()
+        await holdFirst
+      }
+      return Response.json({ error: "revoked" }, { status: 401 })
+    }
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const before = runs()
+    const r1 = post(o)
+    const r2 = post(o)
+    await firstSeen
+    expect((await r1).status).toBe(200) // r1 renewed and saved token-2
+    releaseFirst()
+    expect((await r2).status).toBe(200) // r2 sees token-2 already saved and reuses it
+    expect(runs() - before).toBe(1)
+  })
+
   test("a 403 that signing anew doesn't cure runs the client once, and leaves no backoff behind", async () => {
     const p = await plugin()
     await signIn(p)
@@ -1102,7 +1158,7 @@ describe("models", () => {
     const cfg = {}
     await p.hooks.config(cfg)
     const c = cfg.provider["baidu-oneapi"]
-    expect(c).toMatchObject({ npm: "@ai-sdk/anthropic", api: process.env.MAGPIE_ONEAPI_BASE })
+    expect(c).toMatchObject({ npm: "@ai-sdk/anthropic", api: process.env.MAGPIE_ONEAPI_BASE, website: process.env.MAGPIE_ONEAPI_BASE.replace(/\/v1$/, "") })
     const models = Object.fromEntries(
       Object.entries(c.models).map(([id, m]) => [id, { id, providerID: "baidu-oneapi", name: m.name, api: { id, url: c.api, npm: c.npm }, limit: m.limit }]),
     )
@@ -1157,5 +1213,37 @@ describe("models", () => {
     answer = () => new Response("down", { status: 502 })
     expect(await p.hooks.provider.models(g, { auth: p.stored.auth })).toBe(g.models)
     expect(await p.hooks.provider.models(g, {})).toBe(g.models)
+    // an aborted caller asks the gateway nothing
+    seen.length = 0
+    const ctl = new AbortController()
+    ctl.abort()
+    expect(await p.hooks.provider.models(g, { auth: p.stored.auth, signal: ctl.signal })).toBe(g.models)
+    expect(seen).toHaveLength(0)
+  })
+
+  test("auth.usage matches preferred accounts under baidu-oneapi-plugin and stops on an aborted signal", async () => {
+    const a = await plugin()
+    const b = await plugin()
+    await signIn(a, "ducc")
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    await signIn(b, "ducx")
+    mkdirSync(join(dir, "xdg", "magpie"), { recursive: true })
+    writeFileSync(
+      join(dir, "xdg", "magpie", "logins.json"),
+      JSON.stringify([
+        { agent: "plugin:baidu-oneapi-plugin", user: "u - ducc" },
+        { agent: "plugin:baidu-oneapi-plugin", user: "u - ducx", first: true },
+      ]),
+    )
+    answer = (req) => (new URL(req.url).pathname === "/openapi/v3/user/quota" ? Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 10 } }) : new Response("no", { status: 404 }))
+    expect(await a.hooks.auth.usage(a.getAuth, { id: "baidu-oneapi-plugin" })).toEqual({})
+    expect(await b.hooks.auth.usage(b.getAuth, { id: "baidu-oneapi-plugin" })).toMatchObject({ user: "u - ducx", signIn: "kept" })
+
+    seen.length = 0
+    const ctl = new AbortController()
+    ctl.abort()
+    const aborted = await b.hooks.auth.usage(b.getAuth, { id: "baidu-oneapi-plugin" }, { signal: ctl.signal })
+    expect(aborted).toMatchObject({ signIn: "kept", error: expect.any(String) })
+    expect(seen).toHaveLength(0)
   })
 })
