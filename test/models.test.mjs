@@ -4,11 +4,11 @@ import { EFFORTS, INPUTS, MODELS, configModel, specOf } from "../lib/models.mjs"
 // what the gateway's /v1/models gave on 2026-11-26
 const GATEWAY = [
   "Claude Haiku 5.5", "Claude Sonnet 5", "Claude Sonnet 5.5", "DeepSeek-V4-Flash", "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash",
-  "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash", "Gemini 3.8 Flash",
-  "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "GLM-5.4",
-  "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol",
-  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-低风险", "Grok-4.6", "Grok-4.7", "Kimi K2.6", "Kimi K3", "Kimi-K2.7-Code",
-  "MiniMax-M3", "MiniMax-M4", "Opus 4.8", "Opus 5", "Opus 5.5",
+  "DeepSeek-V4.1-Flash-1214", "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash",
+  "Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3",
+  "GLM-5.3-Flash", "GLM-5.4", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol",
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-低风险", "gpt-6.3-astra", "gpt-6.3-astra-低风险", "Grok-4.6", "Grok-4.7",
+  "Kimi K2.6", "Kimi K3", "Kimi K3.1 Pro", "Kimi-K2.7-Code", "MiniMax-M3", "MiniMax-M4", "Opus 4.8", "Opus 5", "Opus 5.5",
 ]
 // gone from the gateway's list, kept in the table
 const KEPT = ["Claude Haiku 4.5", "Claude Sonnet 4.6", "Grok-4.5"]
@@ -58,6 +58,34 @@ describe("specOf", () => {
   test("gpt-6.1-sol is found however it is spelled", () => {
     expect(specOf("gpt-6.1-sol").name).toBe("gpt-6.1-sol")
     expect(specOf("GPT-6.1 Sol").name).toBe("gpt-6.1-sol")
+  })
+
+  test("DeepSeek-V4.1-Flash-1214, Kimi K3.1 Pro and gpt-6.3-astra have the limits, efforts and inputs their makers list", () => {
+    expect(specOf("DeepSeek-V4.1-Flash-1214")).toEqual({
+      id: "DeepSeek-V4.1-Flash-1214",
+      name: "DeepSeek-V4.1-Flash-1214",
+      context: 1_048_576,
+      output: 393_216,
+      efforts: ["low", "high", "max"],
+      input: ["text", "image"],
+    })
+    expect(specOf("deepseek v4.1 flash 1214").name).toBe("DeepSeek-V4.1-Flash-1214")
+    expect(specOf("DeepSeek-V4.1-Flash").context).toBe(1_000_000)
+    expect(specOf("Kimi K3.1 Pro")).toEqual({
+      id: "Kimi K3.1 Pro",
+      name: "Kimi K3.1 Pro",
+      context: 1_048_576,
+      output: 1_048_576,
+      efforts: ["low", "high", "max"],
+      input: ["text", "image", "video"],
+    })
+    expect(specOf("gpt-6.3-astra")).toMatchObject({
+      name: "gpt-6.3-astra",
+      context: 1_050_000,
+      output: 128_000,
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      input: ["text", "image", "audio", "pdf"],
+    })
   })
 })
 
