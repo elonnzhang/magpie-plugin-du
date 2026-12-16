@@ -38,7 +38,7 @@ magpie plugin add github:elonnzhang/magpie-plugin-du#main
 或直接加载本地目录（适合本地修改，保存代码后 magpie 会自动重启插件进程，无需重装）：
 
 ```sh
-magpie plugin add /path/to/magpie-plugin-ducc
+magpie plugin add /path/to/magpie-plugin-du
 ```
 
 检查加载状态：

@@ -1,4 +1,4 @@
-# magpie-plugin-ducc
+# magpie-plugin-du
 
 Baidu OneAPI 的 magpie 插件 provider（`baidu-oneapi`）。每个请求带上 ducc 或 ducx 签发的 token 和 `comate_custom_header`（网关按它计费，7 天有效，插件从第 6 天起自动重签）；也可以选 `generate-*`，由 `scripts/du-generate-auth` 直接向鉴权服务取，不需要装客户端。
 

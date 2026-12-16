@@ -1,6 +1,6 @@
 {
-  "name": "magpie-plugin-ducc",
-  "version": "0.2.0",
+  "name": "magpie-plugin-du",
+  "version": "0.2.1",
   "private": true,
   "description": "Baidu OneAPI (oneapi-comate) for magpie: the token and comate_custom_header from ducc or ducx, renewed before the header's 7 days run out",
   "type": "module",
