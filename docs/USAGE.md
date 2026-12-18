@@ -11,7 +11,7 @@
 1. 安装并登录 `ducc` 或 `ducx`，确认客户端自身可以正常对话。
 2. 若客户端不在 `PATH` 或默认安装位置（`~/.comate/baidu-cc/bin/ducc`、`~/.comate/.baidu-cx/baidu-cx/bin/ducx`），设置 `MAGPIE_DUCC_PATH` 或 `MAGPIE_DUCX_PATH`。
 
-### 方式 B：不装客户端，直连鉴权服务（`generate-*`）
+### 方式 B：不装客户端，直连鉴权服务（`generate-*`）【暂不提供】
 
 只要机器上有 Comate 登录态（`~/.comate/login-user/<用户名>`，曾登录过 ducc、ducx、dush 或 Comate 插件即会生成），无需安装客户端二进制：
 

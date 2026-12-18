@@ -54,6 +54,17 @@ describe("the package", () => {
     const files = new Set([pkg.main.replace(/^\.\//, ""), ...modules].flatMap((m) => [...reached(m)]).concat(SCRIPTS))
     for (const f of files) expect(covered(f), f).toBe(true)
   })
+
+  test("carries magpie's card metadata within its byte limits, with icon.svg inlined", () => {
+    expect(pkg.magpie.icon).toBe(`data:image/svg+xml;base64,${readFileSync(join(ROOT, "icon.svg")).toString("base64")}`)
+    expect(Buffer.byteLength(pkg.magpie.icon)).toBeLessThanOrEqual(1024 * 1024)
+    expect(pkg.magpie.name).not.toContain("\n")
+    expect(Buffer.byteLength(pkg.magpie.name)).toBeLessThanOrEqual(80)
+    for (const lang of ["en", "zh"]) {
+      expect(pkg.magpie.summary[lang], lang).not.toContain("\n")
+      expect(Buffer.byteLength(pkg.magpie.summary[lang]), lang).toBeLessThanOrEqual(300)
+    }
+  })
 })
 
 describe("the README and the agents' instructions", () => {

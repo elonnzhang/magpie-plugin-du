@@ -1,13 +1,37 @@
 {
   "name": "magpie-plugin-du",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Baidu OneAPI (oneapi-comate) for magpie: the token and comate_custom_header from ducc or ducx, renewed before the header's 7 days run out",
+  "description": "Baidu OneAPI (oneapi-comate) for magpie: the token and comate_custom_header from ducc or ducx, renewed before the header's run out",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elonnzhang/magpie-plugin-du.git"
+  },
+  "homepage": "https://github.com/elonnzhang/magpie-plugin-du#readme",
+  "bugs": {
+    "url": "https://github.com/elonnzhang/magpie-plugin-du/issues"
+  },
+  "magpie": {
+    "name": "Baidu OneAPI",
+    "icon": "data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9IjFlbSIgc3R5bGU9ImZsZXg6bm9uZTtsaW5lLWhlaWdodDoxIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHdpZHRoPSIxZW0iIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHRpdGxlPkJhaWR1PC90aXRsZT48cGF0aCBkPSJNOC44NTkgMTEuNzM1YzEuMDE3LTEuNzEgNC4wNTktMy4wODMgNi4yMDIuMjg2IDEuNTc5IDIuMjg0IDQuMjg0IDQuMzk3IDQuMjg0IDQuMzk3czIuMDI3IDEuNjAxLjczIDQuNjg0Yy0xLjI0IDIuOTU2LTUuNjQgMS42MDctNi4wMDUgMS40OWwtLjAyNC0uMDA5cy0xLjc0Ni0uNTY4LTMuNzc2LS4xMTJjLTIuMDI2LjQ1OC0zLjc3My4yODYtMy43NzMuMjg2bC0uMDQ1LS4wMDFjLS4zMjgtLjAxLTIuMzgtLjE4Ny0zLjAwMS0yLjk2OC0uNjc1LTMuMDI4IDIuMzY1LTQuNjg3IDIuNTkyLTQuOTY4LjIyNi0uMjg4IDEuODAyLTEuMzcgMi44MTYtMy4wODV6bS45ODYgMS43Mzh2Mi4wMzJoLTEuNjRzLTEuNjQuMTM4LTIuMjEzIDIuMDE0Yy0uMiAxLjI1Mi4xNzcgMS45OS4yNDIgMi4xNDguMDY3LjE1Ny41OTYgMS4wNzMgMS45MjcgMS4zNDJoMy4wNzh2LTcuNTE0bC0xLjM5NC0uMDIyem0zLjU4OCAyLjE5MWwtMS40NC4wMjR2My45NTZzLjA2NC45ODUgMS40NCAxLjM0NGgzLjU0MXYtNS4zaC0xLjUyOHYzLjk3OWgtMS40NnMtLjQ2Ni0uMDY4LS41NTMtLjQ0N3YtMy41NTZ6TTkuODIgMTYuNzE1djMuMDZIOC41OHMtLjg2My0uMDQ1LTEuMTI2LTEuMDQ5Yy0uMTM2LS40NDUuMDItLjk1OS4wODgtMS4xNi4wNjMtLjIwMy4zNTMtLjY3MS45NTEtLjg1SDkuODJ6bTkuNTI1LTkuMDM2YzIuMDg2IDAgMi42NDYgMi4wNiAyLjY0NiAyLjc0MiAwIC42ODguMjg0IDMuNTk3LTIuMzA5IDMuNjU1LTIuNTk1LjA1Ny0yLjcwNC0xLjc3LTIuNzA0LTMuMDggMC0xLjM3NC4yNzctMy4zMTcgMi4zNjctMy4zMTd6TTQuMjQgNi4wOGMxLjUyMy0uMTM1IDIuNjQ1IDEuNTUgMi43NjIgMi41MTMuMDcuNjI1LjM5MyAzLjQ4Ni0xLjk3NSA0LTIuMzY0LjUxNS0zLjI0NC0yLjI0OS0yLjk4NC0zLjU0NCAwIDAgLjI4LTIuNzk3IDIuMTk3LTIuOTY5em04Ljg0Ny0xLjQ4M2MuMTQtMS4zMSAxLjY5LTMuMzE2IDIuOTMxLTMuMDI4IDEuMjM2LjI4NSAyLjM2NyAxLjk0NCAyLjEzNyAzLjM3LS4yMjQgMS40MjgtMS4zNDUgMy4zMTMtMy4wOTUgMy4wODItMS43NDgtLjIyNi0yLjE0My0xLjgyMy0xLjk3My0zLjQyNHpNOS40MjUgMWMxLjMwNyAwIDIuMzY0IDEuNTE5IDIuMzY0IDMuMzk4IDAgMS44NzktMS4wNTcgMy40LTIuMzY0IDMuNHMtMi4zNjctMS41MjEtMi4zNjctMy40QzcuMDU4IDIuNTE4IDguMTE4IDEgOS40MjUgMXoiIGZpbGw9IiMyOTMyRTEiIGZpbGwtcnVsZT0ibm9uemVybyI+PC9wYXRoPjwvc3ZnPgo=",
+    "summary": {
+      "en": "Baidu OneAPI provider for magpie: credentials from ducc or ducx with automatic renewal and quota usage.",
+      "zh": "Baidu OneAPI 的 magpie 供应商插件：使用 ducc 或 ducx 凭证并自动续期，支持多计费源与额度查询。"
+    }
+  },
+  "keywords": [
+    "elonnzhang",
+    "magpie-plugin",
+    "baidu",
+    "du",
+    "oneapi",
+    "comate"
+  ],
   "files": [
     "index.mjs",
     "lib",
@@ -18,9 +42,6 @@
     ".env.example",
     "icon.svg",
     "README.md"
-  ],
-  "keywords": [
-    "magpie-plugin"
   ],
   "scripts": {
     "test": "bun test",

@@ -7,7 +7,7 @@ const GATEWAY = [
   "DeepSeek-V4.1-Flash-1214", "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash",
   "Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3",
   "GLM-5.3-Flash", "GLM-5.4", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol",
-  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-低风控", "gpt-6.3-astra", "gpt-6.3-astra-低风控", "Grok-4.6", "Grok-4.7",
+  "gpt-6.2-astra", "gpt-6.2-astra-低风控", "gpt-6.2-sol", "gpt-6.2-sol-低风控", "gpt-6.3-astra", "gpt-6.3-astra-低风控", "Grok-4.6", "Grok-4.7",
   "Kimi K2.6", "Kimi K3", "Kimi K3.1 Pro", "Kimi-K2.7-Code", "MiniMax-M3", "MiniMax-M4", "Opus 4.8", "Opus 5", "Opus 5.5",
 ]
 // gone from the gateway's list, kept in the table
@@ -89,6 +89,7 @@ describe("specOf", () => {
     // squashed spellings pick the base model, not its -低风控 row; exact ids keep their own
     expect(specOf("GPT-6.3 Astra").name).toBe("gpt-6.3-astra")
     expect(specOf("GPT-6.2 Sol").name).toBe("gpt-6.2-sol")
+    expect(specOf("gpt-6.2-astra-低风控").name).toBe("gpt-6.2-astra-低风控")
     expect(specOf("gpt-6.3-astra-低风控").name).toBe("gpt-6.3-astra-低风控")
     expect(specOf("gpt-6.2-sol-低风控").name).toBe("gpt-6.2-sol-低风控")
   })
