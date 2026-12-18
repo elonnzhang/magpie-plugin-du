@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, findBrowser, quotaLeft, shapeQuota } from "../lib/quota.mjs"
+import { BROWSERS, captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, findBrowser, quotaLeft, shapeQuota } from "../lib/quota.mjs"
 
 // a stand-in panel: records what it was asked, answers as the test says
 const seen = []
@@ -363,5 +363,22 @@ describe("captureCookies", () => {
     const b = browser("#!/bin/sh\nexit 0\n")
     expect(await findBrowser({ HOME: dir, MAGPIE_ONEAPI_BROWSER: "~/browser" })).toBe(b.MAGPIE_ONEAPI_BROWSER)
     expect(await findBrowser({ HOME: "/nowhere", MAGPIE_ONEAPI_HOME: dir, MAGPIE_ONEAPI_BROWSER: "~/browser" })).toBe(b.MAGPIE_ONEAPI_BROWSER)
+  })
+
+  test("a browser under ~/Applications is looked for in MAGPIE_ONEAPI_HOME's", async () => {
+    if (process.platform !== "darwin") return
+    const app = join(dir, "Applications", "ego lite.app", "Contents", "MacOS")
+    mkdirSync(app, { recursive: true })
+    writeFileSync(join(app, "ego lite"), "#!/bin/sh\n")
+    chmodSync(join(app, "ego lite"), 0o700)
+    const found = await findBrowser({ HOME: "/nowhere", MAGPIE_ONEAPI_HOME: dir })
+    // /Applications/ego lite.app, when installed, comes first
+    expect([join(app, "ego lite"), BROWSERS.darwin[0]]).toContain(found)
+  })
+
+  test("on macOS ego lite is looked for before Chrome, in /Applications then ~/Applications", () => {
+    const at = (name) => BROWSERS.darwin.findIndex((p) => p.endsWith(`/MacOS/${name}`))
+    expect(BROWSERS.darwin.slice(0, 2)).toEqual(["/Applications/ego lite.app/Contents/MacOS/ego lite", "~/Applications/ego lite.app/Contents/MacOS/ego lite"])
+    expect(at("ego lite")).toBeLessThan(at("Google Chrome"))
   })
 })

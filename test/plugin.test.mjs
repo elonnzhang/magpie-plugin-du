@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { MODELS } from "../lib/models.mjs"
+import { DECISION_MODELS, IMAGE_MODELS, MODELS } from "../lib/models.mjs"
+import { SESSION_HEADER } from "../lib/message-session.mjs"
 import { readCookies, writeCookies } from "../lib/cookies.mjs"
 import { dayRange } from "../lib/quota.mjs"
 
@@ -79,6 +80,37 @@ cat "$d/gen-$2.json"
   for (const a of Object.keys(GENERATED_VERSION)) generated(a)
   return path
 }
+// a fake ego-browser: it prints on stderr, as the real one does, the cookies
+// the test left in ego-cookies (a JSON array), that ego lite refuses to give
+// them ("ego-refused") or isn't signed in ("ego-signed-out")
+const EGO_JAR = [
+  { name: "UUAP_P_TOKEN", value: "p", domain: ".baidu-int.com", path: "/" },
+  { name: "session", value: "new", domain: "oneapi.baidu-int.com", path: "/" },
+  { name: "_ga", value: "x", domain: ".google.com", path: "/" },
+]
+function fakeEgo(jar = EGO_JAR) {
+  const path = join(dir, "ego-browser")
+  set("ego-cookies", JSON.stringify(jar))
+  writeFileSync(
+    path,
+    `#!/bin/bash
+d="${dir}"
+echo "ego" >> "$d/runs"
+[ "$1" = nodejs ] && [ "$2" = -e ] || exit 2
+if [ -e "$d/ego-refused" ]; then echo '@@magpie-oneapi {"refused":true}' >&2; exit 0; fi
+if [ -e "$d/ego-signed-out" ]; then echo '@@magpie-oneapi {"signedOut":true}' >&2; exit 0; fi
+printf '@@magpie-oneapi {"cookies":%s}\\n' "$(cat "$d/ego-cookies")" >&2
+echo '[1 "space" closed]' >&2
+`,
+  )
+  chmodSync(path, 0o700)
+  process.env.MAGPIE_ONEAPI_EGO = path
+  return path
+}
+const egoRuns = () => (existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").split("\n").filter((l) => l === "ego").length : 0)
+// the cookies of EGO_JAR the jar keeps: the panel's and the SSO's
+const EGO_KEPT = EGO_JAR.slice(0, 2)
+
 const generatedRuns = () => (existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").split("\n").filter((l) => l.startsWith("gen ")) : [])
 
 // the gateway: what each request carried, answered as the test says
@@ -107,7 +139,7 @@ async function plugin() {
 const env = {}
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneapi-plugin-test-"))
-  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
+  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
   process.env.MAGPIE_DUCC_PATH = fakeDucc()
   // only ducc is faked; point ducx at nothing so sign-in doesn't run a real one
   process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx")
@@ -116,6 +148,8 @@ beforeEach(() => {
   process.env.MAGPIE_ONEAPI_BASE = `http://127.0.0.1:${server.port}/v1`
   // no browser in tests: capture fails fast, so a sign-in gets no quota cookies
   process.env.MAGPIE_ONEAPI_BROWSER = join(dir, "no-browser")
+  // nor ego lite: the real one would ask the panel; fakeEgo stands in for it
+  process.env.MAGPIE_ONEAPI_EGO = join(dir, "no-ego")
   delete process.env.MAGPIE_ONEAPI_HOME
   // magpie's settings (Used or Left) are looked for here: none
   process.env.XDG_CONFIG_HOME = join(dir, "xdg")
@@ -210,6 +244,42 @@ exit 1
     const r = await signIn(p, "__quota__")
     expect(r).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
     expect(runs()).toBe(1) // ducc signed before the browser was looked for
+  })
+
+  test("the quota choice takes ego lite's cookies when it has them, and opens no browser", async () => {
+    // the panel's own host: ego lite's session cookie is kept only for it
+    process.env.MAGPIE_ONEAPI_BASE = "https://oneapi.baidu-int.com/v1"
+    fakeEgo()
+    const p = await plugin()
+    expect(await signIn(p, "__quota__")).toMatchObject({ type: "success", accountId: "u - ducc" })
+    expect(egoRuns()).toBe(1)
+    expect(await readCookies()).toEqual(EGO_KEPT)
+  })
+
+  test("the quota choice that fails says why ego lite gave none, beside the browser's failure", async () => {
+    fakeEgo()
+    set("ego-refused", "")
+    const r = await signIn(await plugin(), "__quota__")
+    // read before toMatchObject, which leaves its matcher in place of the field it matched
+    expect(r.error).toContain("allow-ego-node-cdp-cookie-reads")
+    expect(r).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
+    // no ego lite at all: the browser's failure alone
+    process.env.MAGPIE_ONEAPI_EGO = join(dir, "no-ego")
+    expect((await signIn(await plugin(), "__quota__")).error).not.toContain("ego lite")
+  })
+
+  test("the quota choice opens the browser when ego lite gives no cookies", async () => {
+    for (const why of ["ego-refused", "ego-signed-out"]) {
+      fakeEgo()
+      set(why, "")
+      expect(await signIn(await plugin(), "__quota__")).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
+      rmSync(join(dir, why))
+    }
+    // and when its cookies don't sign in (no SSO cookie)
+    fakeEgo([{ name: "session", value: "s", domain: "oneapi.baidu-int.com", path: "/" }])
+    expect(await signIn(await plugin(), "__quota__")).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
+    expect(egoRuns()).toBe(3)
+    expect(await readCookies()).toBeNull()
   })
 
   test("fails, saying why, when no client gives a usable header", async () => {
@@ -614,7 +684,10 @@ describe("requests", () => {
     expect(sent.metadata).toEqual({ other: "keep", user_id: id })
     expect(JSON.parse(repeat.body).metadata.user_id).toBe(id)
     expect(JSON.parse(another.body).metadata.user_id).not.toBe(id)
-    expect(missing.body).toBe(body)
+    // one sent with no session is given one of its own, on the same account
+    const own = JSON.parse(missing.body).metadata.user_id
+    expect(own.split("_session_")[0]).toBe(id.split("_session_")[0])
+    expect(own).not.toBe(id)
     expect(supplied.body).toBe(explicit)
     expect(seen.every((r) => !("x-magpie-session" in r.headers))).toBe(true)
   })
@@ -645,8 +718,32 @@ describe("requests", () => {
     expect([retried, alias].map((r) => r.metadata.user_id)).toEqual([id, id])
     expect(next.metadata.user_id.split("_session_")[0]).toBe(id.split("_session_")[0])
     expect(next.metadata.user_id).not.toBe(id)
-    expect([missing, other]).toEqual([JSON.parse(body), JSON.parse(body)])
+    // no session from the hook (none, or another provider's): each a session of its own
+    const own = [missing, other].map((r) => r.metadata.user_id)
+    expect(new Set([id, ...own]).size).toBe(3)
+    expect(own.map((u) => u.split("_session_")[0])).toEqual([id.split("_session_")[0], id.split("_session_")[0]])
+    expect([missing, other].map((r) => ({ ...r, metadata: { other: r.metadata.other } }))).toEqual([JSON.parse(body), JSON.parse(body)])
     expect(seen.every((r) => !("x-magpie-session" in r.headers))).toBe(true)
+  })
+
+  test("a Messages request magpie sends with no session (a model's test) gets one of its own, the same on its retry", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const first = p.stored.auth.header
+    answer = (_req, headers) => new Response(null, { status: headers.comate_custom_header === first ? 401 : 200 })
+    set("ts", minute(Date.now()))
+    const ask = () => o.fetch(`${o.baseURL}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"model":"Opus 5.5","max_tokens":8}' })
+    expect((await ask()).status).toBe(200)
+    await ask()
+    const [refused, retried, later] = seen.map((r) => JSON.parse(r.body).metadata.user_id)
+    expect(refused).toMatch(/^user_[0-9a-f]{16}_account_[0-9a-f-]{36}_session_[0-9a-f-]{36}$/)
+    expect(retried).toBe(refused)
+    expect(later).not.toBe(refused)
+    // the other endpoints are sent as they came
+    seen.length = 0
+    await o.fetch(`${o.baseURL}/messages/count_tokens`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"model":"Opus 5.5"}' })
+    expect(seen[0].body).toBe('{"model":"Opus 5.5"}')
   })
 
   test("carry the token both ways and the header, over what the gateway set", async () => {
@@ -664,7 +761,8 @@ describe("requests", () => {
     })
     expect(res.status).toBe(200)
     const [r] = seen
-    expect(r).toMatchObject({ method: "POST", path: "/v1/messages", body: '{"model":"Opus 5.5"}' })
+    expect(r).toMatchObject({ method: "POST", path: "/v1/messages" })
+    expect(JSON.parse(r.body)).toEqual({ model: "Opus 5.5", metadata: { user_id: expect.stringMatching(/^user_[0-9a-f]{16}_account_/) } })
     expect(r.headers).toMatchObject({
       "x-api-key": "token-1",
       authorization: "Bearer token-1",
@@ -1158,20 +1256,39 @@ describe("models", () => {
     const cfg = {}
     await p.hooks.config(cfg)
     const c = cfg.provider["baidu-oneapi"]
-    expect(c).toMatchObject({ npm: "@ai-sdk/anthropic", api: process.env.MAGPIE_ONEAPI_BASE, website: process.env.MAGPIE_ONEAPI_BASE.replace(/\/v1$/, "") })
+    expect(c).toMatchObject({ npm: "@ai-sdk/anthropic", api: process.env.MAGPIE_ONEAPI_BASE, website: process.env.MAGPIE_ONEAPI_BASE.replace(/\/v1$/, ""), decide: true })
     const models = Object.fromEntries(
       Object.entries(c.models).map(([id, m]) => [id, { id, providerID: "baidu-oneapi", name: m.name, api: { id, url: c.api, npm: c.npm }, limit: m.limit }]),
     )
     return { id: "baidu-oneapi", models }
   }
 
-  test("the gateway's list, without System One's jev, every model on Messages", async () => {
+  test("the gateway's list, with System One decision models and image models typed appropriately", async () => {
     const p = await plugin()
     await signIn(p)
-    answer = (req) => Response.json({ data: [{ id: "Opus 5.5" }, { id: "jev-latest" }, { id: "GLM-9", name: "GLM 9" }] })
+    answer = (req) => Response.json({ data: [{ id: "Opus 5.5" }, { id: "jev-latest" }, { id: "jev-1.13.0" }, { id: "GLM-9", name: "GLM 9" }] })
     const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
-    expect(Object.keys(got)).toEqual(["Opus 5.5", "GLM-9"])
+    expect(Object.keys(got)).toEqual(["Opus 5.5", "jev-1.13.0", "GLM-9", ...IMAGE_MODELS.map(([id]) => id), ...DECISION_MODELS.map(([id]) => id)])
     expect(got["GLM-9"]).toMatchObject({ id: "GLM-9", name: "GLM 9", api: { id: "GLM-9", npm: "@ai-sdk/anthropic" } })
+    expect(got["GLM-9"].decides).toBeUndefined()
+    expect(got["jev-latest"]).toMatchObject({ id: "jev-latest", decides: true, capabilities: { output: { text: false, image: false } } })
+    expect(got["nimble-latest"]).toMatchObject({ id: "nimble-latest", decides: true, capabilities: { output: { text: false, image: false } } })
+    expect(got["jev-1.13.0"]).toMatchObject({ id: "jev-1.13.0", decides: true, capabilities: { output: { text: false, image: false } } })
+    expect(got["grok-imagine-image"]).toMatchObject({
+      id: "grok-imagine-image",
+      api: { id: "grok-imagine-image", npm: "@ai-sdk/openai-compatible" },
+      capabilities: { output: { text: false, image: true } },
+    })
+    expect(got["gpt-image-2"]).toMatchObject({
+      id: "gpt-image-2",
+      api: { id: "gpt-image-2", npm: "@ai-sdk/openai-compatible" },
+      capabilities: { output: { text: false, image: true } },
+    })
+    expect(got["gemini-3.1-flash-image-preview"]).toMatchObject({
+      id: "gemini-3.1-flash-image-preview",
+      api: { id: "gemini-3.1-flash-image-preview", npm: "@ai-sdk/google" },
+      capabilities: { output: { text: true, image: true } },
+    })
     expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/models" })
     expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
     // the hook's own fetch, not the gateway's: it has no User-Agent from
@@ -1186,11 +1303,19 @@ describe("models", () => {
     const configured = cfg.provider["baidu-oneapi"].models
     expect(configured["GLM-5.3"]).toMatchObject({ limit: { context: 1_000_000, output: 131_072 }, variants: { low: {}, high: {}, max: {} } })
     expect(configured["Opus 5.5"].modalities.input).toContain("image")
-    expect(Object.keys(configured)).toHaveLength(MODELS.length)
+    expect(configured["grok-imagine-image"]).toMatchObject({ provider: { npm: "@ai-sdk/openai-compatible" }, modalities: { input: ["text", "image"], output: ["image"] } })
+    expect(configured["gemini-3.1-flash-image-preview"]).toMatchObject({ provider: { npm: "@ai-sdk/google" }, modalities: { input: ["text", "image"], output: ["text", "image"] } })
+    expect(configured["jev-latest"]).toMatchObject({ decides: true, modalities: { input: ["text"], output: [] } })
+    expect(configured["nimble-latest"]).toMatchObject({ decides: true, modalities: { input: ["text"], output: [] } })
+    expect(Object.keys(configured)).toHaveLength(MODELS.length + IMAGE_MODELS.length + DECISION_MODELS.length)
 
     await signIn(p)
-    answer = () => Response.json({ data: [{ id: "kimi-k2.6" }, { id: "Brand-New 1" }] })
+    answer = () => Response.json({ data: [{ id: "kimi-k2.6" }, { id: "grok-imagine-image" }, { id: "Brand-New 1" }] })
     const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+    expect(got["grok-imagine-image"]).toMatchObject({
+      api: { id: "grok-imagine-image", npm: "@ai-sdk/openai-compatible" },
+      capabilities: { output: { text: false, image: true } },
+    })
     expect(got["kimi-k2.6"]).toMatchObject({
       id: "kimi-k2.6",
       name: "Kimi K2.6",
@@ -1245,5 +1370,373 @@ describe("models", () => {
     const aborted = await b.hooks.auth.usage(b.getAuth, { id: "baidu-oneapi-plugin" }, { signal: ctl.signal })
     expect(aborted).toMatchObject({ signIn: "kept", error: expect.any(String) })
     expect(seen).toHaveLength(0)
+  })
+
+  describe("rates from the 模型状态 page", () => {
+    const realFetch = globalThis.fetch
+    afterEach(() => (globalThis.fetch = realFetch))
+    const stale = { name: "session", value: "old", domain: "oneapi.baidu-int.com", path: "/" }
+    const statuses = { "Opus 5.5": { ratio: "5x", current_status: "green" }, "Brand-New 1": { ratio: "1.5x" }, "DeepSeek-V4-Flash-内部": { ratio: "0.2x" }, "GLM-5.3": {} }
+
+    // the gateway and the panel on a baidu-int.com host, whose old session cookie redirects once to mint a new one
+    function gateway(status = () => Response.json({ success: true, data: statuses })) {
+      const asks = []
+      process.env.MAGPIE_ONEAPI_BASE = "https://oneapi.baidu-int.com/v1"
+      globalThis.fetch = async (url, init) => {
+        const u = new URL(url)
+        const cookie = init?.headers?.cookie ?? ""
+        asks.push(`${u.pathname}${u.search} ${cookie}`.trim())
+        if (u.pathname === "/v1/models") return Response.json({ data: [{ id: "Opus 5.5" }, { id: "DeepSeek-V4-Flash" }, { id: "GLM-5.3" }, { id: "Brand-New 1" }] })
+        if (cookie.includes("session=old")) return new Response(null, { status: 302, headers: [["location", String(url)], ["set-cookie", "session=new; Path=/"]] })
+        return status(u, cookie)
+      }
+      return asks
+    }
+
+    test("each model the page lists gets its rate, by its exact id, and the re-minted cookie is kept", async () => {
+      await writeCookies([stale])
+      const p = await plugin()
+      await signIn(p)
+      const g = await given(p)
+      const asks = gateway()
+      const got = await p.hooks.provider.models(g, { auth: p.stored.auth })
+      expect(got["Opus 5.5"]).toMatchObject({ id: "Opus 5.5", name: "Claude Opus 5.5", rate: "5x" })
+      expect(got["Brand-New 1"]).toMatchObject({ name: "Brand-New 1", rate: "1.5x" })
+      // the -内部 model is another one, and a status with no ratio gives none
+      expect(got["DeepSeek-V4-Flash"]).not.toHaveProperty("rate")
+      expect(got["GLM-5.3"]).not.toHaveProperty("rate")
+      expect(got["grok-imagine-image"]).not.toHaveProperty("rate")
+      expect(asks).toContain("/api/mine/model_status?hours=1&granularity=1h session=old")
+      expect(asks).toContain("/api/mine/model_status?hours=1&granularity=1h session=new")
+      expect(await readCookies()).toEqual([{ ...stale, value: "new" }])
+
+      // another account's list within minutes asks the panel nothing
+      asks.length = 0
+      const again = await p.hooks.provider.models(g, { auth: p.stored.auth })
+      expect(again["Opus 5.5"].rate).toBe("5x")
+      expect(asks).toEqual(["/v1/models"])
+    })
+
+    test("with no cookies kept, ego lite's are taken once and kept, and the panel is asked with them alone after", async () => {
+      fakeEgo()
+      const p = await plugin()
+      await signIn(p)
+      const g = await given(p)
+      const asks = gateway()
+      expect((await p.hooks.provider.models(g, { auth: p.stored.auth }))["Opus 5.5"].rate).toBe("5x")
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toEqual(EGO_KEPT)
+      expect(asks).toContain("/api/mine/model_status?hours=1&granularity=1h UUAP_P_TOKEN=p; session=new")
+
+      // another copy of the plugin, its usage and its list: the cookies kept, never ego lite
+      const q = await plugin()
+      q.stored.auth = p.stored.auth
+      globalThis.fetch = async (url) =>
+        new URL(url).pathname === "/openapi/v3/user/quota" ? Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } }) : Response.json({ success: true, data: { daily_model_stats: [] } })
+      expect(await q.hooks.auth.usage(q.getAuth)).toMatchObject({ signIn: "kept" })
+      gateway()
+      expect((await q.hooks.provider.models(g, { auth: q.stored.auth }))["Opus 5.5"].rate).toBe("5x")
+      expect(egoRuns()).toBe(1)
+    })
+
+    test("a caller that gives up stops waiting for ego lite, without ending its run or counting it a failure", async () => {
+      // an ego lite that answers after a while
+      const path = fakeEgo()
+      writeFileSync(path, readFileSync(path, "utf8").replace('echo "ego" >> "$d/runs"', 'echo "ego" >> "$d/runs"; sleep 0.5'))
+      const p = await plugin()
+      await signIn(p)
+      gateway()
+      const ctl = new AbortController()
+      const usage = p.hooks.auth.usage(p.getAuth, undefined, { signal: ctl.signal })
+      const rates = p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+      setTimeout(() => ctl.abort(), 50)
+      await usage
+      // the list waited on, and got, the same run the usage gave up on
+      expect((await rates)["Opus 5.5"].rate).toBe("5x")
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toEqual(EGO_KEPT)
+    })
+
+    test("ego lite that gives no cookies is not asked again for an hour, and the list has no rates", async () => {
+      fakeEgo()
+      set("ego-refused", "")
+      const p = await plugin()
+      await signIn(p)
+      const asks = gateway()
+      const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+      expect(Object.values(got).some((m) => "rate" in m)).toBe(false)
+      expect(asks).toEqual(["/v1/models"])
+      globalThis.fetch = async () => Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } })
+      expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toBeNull()
+    })
+
+    // cookies whose UUAP sign-in lapsed: the panel answers them with the SSO's page
+    const DEAD = [
+      { name: "UUAP_P_TOKEN", value: "old-p", domain: ".baidu-int.com", path: "/" },
+      { name: "session", value: "dead", domain: "oneapi.baidu-int.com", path: "/" },
+    ]
+    const lapsing = (u, cookie) =>
+      cookie.includes("session=dead") ? new Response("<html>统一认证</html>")
+      : u.pathname === "/api/mine/quota_info" ? Response.json({ data: { username: "u", monthly_quota_limit: 9000, monthly_used_quota: 1 } })
+      : u.pathname === "/api/mine/usage_statistics" ? Response.json({ data: { daily_model_stats: [] } })
+      : Response.json({ success: true, data: statuses })
+
+    test("cookies that lapsed are swapped for ego lite's, once, and the rates read again with them", async () => {
+      await writeCookies(DEAD)
+      fakeEgo()
+      const p = await plugin()
+      await signIn(p)
+      const asks = gateway(lapsing)
+      expect((await p.hooks.provider.models(await given(p), { auth: p.stored.auth }))["Opus 5.5"].rate).toBe("5x")
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toEqual(EGO_KEPT)
+      expect(asks.filter((a) => a.startsWith("/api/mine/model_status"))).toEqual([
+        "/api/mine/model_status?hours=1&granularity=1h UUAP_P_TOKEN=old-p; session=dead",
+        "/api/mine/model_status?hours=1&granularity=1h UUAP_P_TOKEN=p; session=new",
+      ])
+    })
+
+    test("the usage of cookies that lapsed is read with ego lite's, and ego lite that has only those asks for the sign-in, not again for an hour", async () => {
+      await writeCookies(DEAD)
+      fakeEgo()
+      const p = await plugin()
+      await signIn(p)
+      p.stored.auth = { ...p.stored.auth, header: JSON.stringify({ source: "ducc" }) } // no username: quota_info is the cookies'
+      gateway(lapsing)
+      const u = await p.hooks.auth.usage(p.getAuth)
+      expect(u).toMatchObject({ signIn: "kept" })
+      expect(u.windows[0]).toMatchObject({ name: "本月额度已用", amount: 1 })
+      expect(u.windows.map((w) => w.name)).toContain("今日已用") // the statistics too, with ego lite's cookies
+      expect(u).not.toHaveProperty("error")
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toEqual(EGO_KEPT)
+
+      // ego lite signed out too, holding the same lapsed cookies
+      await writeCookies(DEAD)
+      fakeEgo(DEAD)
+      const q = await plugin()
+      q.stored.auth = p.stored.auth
+      expect(await q.hooks.auth.usage(q.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
+      expect(await q.hooks.auth.usage(q.getAuth)).toMatchObject({ error: expect.stringContaining("额度查询") })
+      expect(egoRuns()).toBe(2)
+      expect(await readCookies()).toEqual(DEAD)
+
+      // without ego-browser installed, the expired error omits ego lite
+      process.env.MAGPIE_ONEAPI_EGO = join(dir, "no-ego")
+      const r = await plugin()
+      r.stored.auth = p.stored.auth
+      const noEgo = await r.hooks.auth.usage(r.getAuth)
+      expect(noEgo.error).not.toContain("ego lite")
+      expect(noEgo).toMatchObject({ error: expect.stringContaining("额度查询"), signIn: "kept" })
+    })
+
+    test("without the 额度查询 cookies the panel is not asked and no model has a rate", async () => {
+      const p = await plugin()
+      await signIn(p)
+      const asks = gateway()
+      const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+      expect(asks).toEqual(["/v1/models"])
+      expect(Object.values(got).some((m) => "rate" in m)).toBe(false)
+    })
+
+    test("a panel that fails or sends the SSO page leaves the list without rates, and throws nothing", async () => {
+      for (const status of [() => new Response("down", { status: 500 }), () => new Response("<html>统一认证</html>", { status: 200 })]) {
+        await writeCookies([{ ...stale, value: "new" }])
+        const p = await plugin()
+        await signIn(p)
+        const asks = gateway(status)
+        const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+        expect(Object.keys(got)).toContain("Opus 5.5")
+        expect(Object.values(got).some((m) => "rate" in m)).toBe(false)
+        // and is not asked again within minutes
+        asks.length = 0
+        await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+        expect(asks).toEqual(["/v1/models"])
+      }
+    })
+
+    test("refreshing a heterogeneous provider.models clears stale rates and preserves per-model options without leaking decides", async () => {
+      await writeCookies([{ ...stale, value: "new" }])
+      const q = await plugin()
+      await signIn(q)
+      const base = await given(q)
+      const prev = {
+        "jev-1.13.0": {
+          ...base.models["jev-latest"],
+          id: "jev-1.13.0",
+          decides: true,
+          rate: "2x",
+          capabilities: {
+            toolcall: false,
+            reasoning: false,
+            attachment: false,
+            input: { text: true, image: false, video: false, audio: false, pdf: false },
+            output: { text: false, image: false, video: false, audio: false, pdf: false },
+          },
+        },
+        "Opus 5.5": { ...base.models["Opus 5.5"], rate: "5x" },
+        "grok-imagine-image": { ...base.models["grok-imagine-image"], rate: "2x", options: { custom: true } },
+      }
+      gateway(() => Response.json({ success: true, data: {} }))
+      const got = await q.hooks.provider.models({ id: "baidu-oneapi", models: prev }, { auth: q.stored.auth })
+      expect(got["Opus 5.5"]).not.toHaveProperty("rate")
+      expect(got["Opus 5.5"].decides).toBeUndefined()
+      expect(got["Brand-New 1"]).not.toHaveProperty("rate")
+      expect(got["Brand-New 1"].decides).toBeUndefined()
+      expect(got["Brand-New 1"].capabilities).toMatchObject({ toolcall: true, output: { text: true, image: false } })
+      expect(got["grok-imagine-image"]).toMatchObject({ options: { custom: true } })
+      expect(got["grok-imagine-image"]).not.toHaveProperty("rate")
+      expect(got["grok-imagine-image"].decides).toBeUndefined()
+    })
+
+    test("an in-flight modelRates failure does not clobber a concurrent 额度查询 sign-in reset", async () => {
+      await writeCookies([{ ...stale, value: "bad" }])
+      const p = await plugin()
+      await signIn(p)
+      const g = await given(p)
+      let inFlightResolve
+      const inFlight = new Promise((r) => (inFlightResolve = r))
+      let releaseFirst
+      const holdFirst = new Promise((r) => (releaseFirst = r))
+      let statusCalls = 0
+      process.env.MAGPIE_ONEAPI_BASE = "https://oneapi.baidu-int.com/v1"
+      globalThis.fetch = async (url) => {
+        const u = new URL(url)
+        if (u.pathname === "/v1/models") return Response.json({ data: [{ id: "Opus 5.5" }] })
+        if (++statusCalls === 1) {
+          inFlightResolve()
+          await holdFirst
+          return new Response("down", { status: 500 })
+        }
+        return Response.json({ success: true, data: statuses })
+      }
+
+      const first = p.hooks.provider.models(g, { auth: p.stored.auth })
+      await inFlight
+      fakeEgo()
+      expect((await signIn(p, "__quota__")).type).toBe("success")
+      releaseFirst()
+      expect((await first)["Opus 5.5"]).not.toHaveProperty("rate")
+
+      const second = await p.hooks.provider.models(g, { auth: p.stored.auth })
+      expect(second["Opus 5.5"].rate).toBe("5x")
+    })
+  })
+})
+
+describe("image generation and editing requests", () => {
+  test("Grok generations go out as normalized JSON and edits go out as normalized multipart with auth headers, while GPT edits keep multipart untouched", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    answer = () => Response.json({ data: [{ b64_json: "iVBORw0KGgo=" }] })
+
+    const gen = await o.fetch(`${o.baseURL}/images/generations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "grok-imagine-image", prompt: "a cat", n: 1, size: "2048x1152", quality: "high" }),
+    })
+    expect(gen.status).toBe(200)
+    expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/images/generations" })
+    expect(seen[0].headers.authorization).toBe("Bearer token-1")
+    expect(seen[0].headers.comate_custom_header).toBe(p.stored.auth.header)
+    expect(JSON.parse(seen[0].body)).toEqual({ model: "grok-imagine-image", prompt: "a cat", n: 1, size: "1792x1024" })
+
+    const png = new Uint8Array([137, 80, 78, 71])
+    const grokForm = new FormData()
+    grokForm.append("model", "grok-imagine-image-2.0")
+    grokForm.append("prompt", "sketch it")
+    grokForm.append("size", "16:9")
+    grokForm.append("quality", "high")
+    grokForm.append("image", new Blob([png], { type: "image/png" }), "cat.png")
+    const grokEditReq = new Request(`${o.baseURL}/images/edits`, { method: "POST", body: grokForm })
+    const grokEdit = await o.fetch(grokEditReq)
+    expect(grokEdit.status).toBe(200)
+    expect(seen[1]).toMatchObject({ method: "POST", path: "/v1/images/edits" })
+    expect(seen[1].headers["content-type"]).toStartWith("multipart/form-data; boundary=")
+    expect(seen[1].body).toContain('name="model"')
+    expect(seen[1].body).toContain("grok-imagine-image-2.0")
+    expect(seen[1].body).toContain("1792x1024")
+    expect(seen[1].body).not.toContain('name="quality"')
+
+    const gptForm = new FormData()
+    gptForm.append("model", "gpt-image-2")
+    gptForm.append("prompt", "add a hat")
+    gptForm.append("image[]", new Blob([png], { type: "image/png" }), "cat.png")
+    const gptEditReq = new Request(`${o.baseURL}/images/edits`, { method: "POST", body: gptForm })
+    const gptEdit = await o.fetch(gptEditReq)
+    expect(gptEdit.status).toBe(200)
+    expect(seen[2].headers["content-type"]).toStartWith("multipart/form-data")
+    expect(seen[2].body).toContain('name="model"')
+    expect(seen[2].body).toContain("gpt-image-2")
+  })
+
+  test("Gemini image requests rewrite /v1 to /v1beta, fall back to :generateContent as SSE, and retry on 401", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const firstHeader = p.stored.auth.header
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const geminiReply = {
+      candidates: [{ content: { role: "model", parts: [{ inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1290 },
+    }
+    answer = (req, h) => {
+      const path = new URL(req.url).pathname
+      if (h.comate_custom_header === firstHeader || h["x-goog-api-key"] === "token-1") return Response.json({ error: "expired" }, { status: 401 })
+      if (path.endsWith(":streamGenerateContent")) return new Response("not found", { status: 404 })
+      if (path === "/v1beta/models/gemini-3.1-flash-image-preview:generateContent") return Response.json(geminiReply)
+      return new Response("unexpected", { status: 500 })
+    }
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+
+    const req = new Request(`${o.baseURL}/models/gemini-3.1-flash-image-preview:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": "token-1" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "a cat" }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } }),
+    })
+    const res = await o.fetch(req)
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toStartWith("text/event-stream")
+    expect(await res.text()).toBe(`data: ${JSON.stringify(geminiReply)}\n\n`)
+    expect(seen.map((r) => [r.path, r.search, r.headers["x-api-key"]])).toEqual([
+      ["/v1beta/models/gemini-3.1-flash-image-preview:streamGenerateContent", "?alt=sse", "token-1"],
+      ["/v1beta/models/gemini-3.1-flash-image-preview:streamGenerateContent", "?alt=sse", "token-2"],
+      ["/v1beta/models/gemini-3.1-flash-image-preview:generateContent", "", "token-2"],
+    ])
+    expect(seen.map((r) => r.headers["x-goog-api-key"])).toEqual(["token-1", "token-2", "token-2"])
+  })
+})
+
+describe("decision requests (/systemone)", () => {
+  test("forwards System One JSON untouched, maps session header to X-Oneapi-Session-ID, and retries on 401", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const firstHeader = p.stored.auth.header
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const payload = JSON.stringify({
+      model: "jev-latest",
+      state: "我的付款连续失败三天，请尽快处理。",
+      questions: { urgent: { type: "noul", instructions: "是否需要紧急处理？" } },
+    })
+    const reply = { model: "jev-1.13.0", answers: { urgent: { type: "noul", noul: 0.81 } }, usage: { input_tokens: 296, output_tokens: 20 } }
+    answer = (_req, h) => (h.comate_custom_header === firstHeader ? Response.json({ error: "expired" }, { status: 401 }) : Response.json(reply))
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+
+    const headers = { "content-type": "application/json" }
+    await p.hooks["chat.headers"]({ model: { providerID: "baidu-oneapi" }, sessionID: "sess-decide-1" }, { headers })
+    expect(headers[SESSION_HEADER]).toBe("sess-decide-1")
+
+    const res = await o.fetch(`${o.baseURL}/systemone`, { method: "POST", headers, body: payload })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(reply)
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toMatchObject({ method: "POST", path: "/v1/systemone", body: payload })
+    expect(seen[1].headers["x-oneapi-session-id"]).toBe("sess-decide-1")
+    expect(seen[1].headers[SESSION_HEADER]).toBeUndefined()
+    expect(seen[1].headers["x-api-key"]).toBe("token-2")
   })
 })

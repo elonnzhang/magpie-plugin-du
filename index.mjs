@@ -14,13 +14,15 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { readCookies, writeCookies } from "./lib/cookies.mjs"
+import { egoCookies } from "./lib/ego.mjs"
 import { GENERATED, generate } from "./lib/generate.mjs"
 import { fieldOf } from "./lib/header.mjs"
+import { jsonToSseResponse, prepareImageRequest } from "./lib/images.mjs"
 import { messageSessionBody, SESSION_HEADER } from "./lib/message-session.mjs"
-import { MODELS, configModel, providerModel } from "./lib/models.mjs"
+import { DECISION_MODELS, IMAGE_MODELS, MODELS, configModel, isDecisionId, providerModel } from "./lib/models.mjs"
 import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
-import { captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, panelBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
+import { captureCookies, dayRange, fetchModelRates, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, panelBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
 import { clientUA } from "./lib/user-agent.mjs"
 
 // provider is the plugin's name, the one magpie uses to find it in its
@@ -246,17 +248,37 @@ async function send(state, client, getAuth, input, init = {}) {
   headers.delete(SESSION_HEADER)
   const method = init.method ?? request?.method ?? "GET"
   const url = request?.url ?? String(input)
-  const withSession = session && method.toUpperCase() === "POST" &&
-    /\/messages\/?$/.test(url.split(/[?#]/, 1)[0]) && !headers.has("content-encoding")
+  const cleanPath = url.split(/[?#]/, 1)[0]
+  const withSession = method.toUpperCase() === "POST" &&
+    /\/messages\/?$/.test(cleanPath) && !headers.has("content-encoding")
+  // the gateway refuses, now and then, a Messages request with no session
+  // (SESSION_REQUIRED, 400): one magpie sends with none (a model's test from the
+  // GUI) is a conversation of its own, its retry within it
+  const messageSession = session || randomUUID()
+  const withSystemOneSession = session && method.toUpperCase() === "POST" &&
+    /\/systemone\/?$/.test(cleanPath)
   const body = init.body == null && request?.body ? await request.clone().arrayBuffer()
     : init.body instanceof ReadableStream ? await new Response(init.body).arrayBuffer()
     : init.body
-  const go = (cur) => {
-    const outgoingHeaders = new Headers(headers)
-    const outgoingBody = withSession ? messageSessionBody(body, session, cur.accountId ?? cur.source) : body
+  const prepared = await prepareImageRequest({ url, method, headers, body })
+  const rewritten = prepared.url !== url
+  const go = async (cur) => {
+    const outgoingHeaders = new Headers(prepared.headers)
+    if (withSystemOneSession && !outgoingHeaders.has("x-oneapi-session-id")) outgoingHeaders.set("x-oneapi-session-id", session)
+    const outgoingBody = withSession ? messageSessionBody(prepared.body, messageSession, cur.accountId ?? cur.source) : prepared.body
     if (outgoingBody !== body) outgoingHeaders.delete("content-length")
     for (const [k, v] of Object.entries(credentials(cur))) outgoingHeaders.set(k, v)
-    return fetch(input, { ...init, body: outgoingBody, headers: outgoingHeaders })
+    if (outgoingHeaders.has("x-goog-api-key") || prepared.gemini) outgoingHeaders.set("x-goog-api-key", cur.access)
+    const baseInit = rewritten ? { ...init, method, signal: init.signal ?? request?.signal } : init
+    let res = await fetch(rewritten ? prepared.url : input, { ...baseInit, body: outgoingBody, headers: outgoingHeaders })
+    if (prepared.gemini?.stream) {
+      if ((res.status === 404 || res.status === 405 || res.status === 501) && prepared.gemini.fallbackUrl) {
+        await res.body?.cancel().catch(() => {})
+        res = await fetch(prepared.gemini.fallbackUrl, { ...init, method, signal: init.signal ?? request?.signal, body: outgoingBody, headers: outgoingHeaders })
+      }
+      res = await jsonToSseResponse(res)
+    }
+    return res
   }
   if (expiredCred(auth)) {
     try {
@@ -350,7 +372,7 @@ function signIn(state) {
       return {
         url: "",
         instructions: quota
-          ? "打开浏览器登录(统一认证)以读取今日、本周和各客户端的用量…"
+          ? "先从 ego lite 导入 OneAPI 的登录 cookie，导入不了再打开浏览器登录(统一认证)…"
           : GENERATED[choice]
             ? `用 du-generate-auth 取 ${GENERATED[choice]} 的 header,计费记为 ${GENERATED[choice]}…`
             : `读取 ${REAL.includes(choice) ? choice : "ducc/ducx"} 的 header,计费记为 ${choice}…`,
@@ -368,7 +390,25 @@ function signIn(state) {
               cred = await signed(state, choice)
             }
             const account = accountOf(source, signer, cred)
-            if (quota) await writeCookies(await captureCookies())
+            // ego lite signed in to the panel gives its cookies: no browser of ours opens
+            if (quota) {
+              // why ego lite gave none goes with the browser's failure, which alone
+              // would hide that its cookie flag is all that was missing
+              let egoWhy = ""
+              const jar = await egoCookies(panelBase()).catch(async (e) => {
+                egoWhy = e?.message === "ego-browser not found" ? "" : e?.message ?? String(e)
+                try {
+                  return await captureCookies()
+                } catch (c) {
+                  throw new Error(egoWhy ? `${c?.message ?? c} (ego lite: ${egoWhy})` : (c?.message ?? String(c)))
+                }
+              })
+              await writeCookies(jar)
+              state.egoFailed = 0
+              state.egoWhy = ""
+            }
+            // the rates read without them are read again on the next list
+            if (quota) state.rates = undefined
             return { ...account, type: "success" }
           } catch (e) {
             return { type: "failed", error: e?.message ?? String(e) }
@@ -383,10 +423,121 @@ function signIn(state) {
 // every account reads them from. It is only a courtesy to the next ask, so a
 // failure to save is not the usage's.
 const keepCookies = (cookies) => writeCookies(cookies).catch(() => {})
+
+// ego lite, once it failed to give its cookies (not running, its cookie flag
+// off, not signed in), isn't asked again for this long: each ask opens a tab in it
+const EGO_BACKOFF = 60 * 60e3
+
+// importEgo is the cookies ego lite holds for the panel (lib/ego.mjs), kept
+// from then on in place of was (the cookies kept, if any). null when ego lite
+// gives none, or only was again, or failed within EGO_BACKOFF. The run is one
+// for every caller at once, on its own time (egoCookies' 15s): a caller whose
+// signal ends stops waiting for it, but neither ends the run nor counts as
+// ego lite failing.
+async function importEgo(state, was, signal) {
+  if (Date.now() - state.egoFailed < EGO_BACKOFF) return null
+  state.ego ??= egoCookies(panelBase())
+    .then((jar) => ((state.egoFailed = 0), (state.egoWhy = ""), jar))
+    .catch((e) => ((state.egoFailed = Date.now()), (state.egoWhy = e?.message === "ego-browser not found" ? "" : (e?.message ?? String(e))), null))
+    .finally(() => (state.ego = undefined))
+  const run = state.ego
+  const jar = await (signal ? Promise.race([run, aborted(signal)]) : run)
+  if (!jar) return null
+  // the cookies that lapsed, given back by ego lite: no better than none, and
+  // not asked for again within EGO_BACKOFF either
+  if (was && sameJar(was, jar)) {
+    state.egoFailed = Date.now()
+    state.egoWhy = "ego lite has only the cookies that lapsed; sign in to OneAPI in it"
+    return null
+  }
+  await keepCookies(jar)
+  return jar
+}
+
+// aborted resolves null once signal ends
+const aborted = (signal) =>
+  new Promise((res) => (signal.aborted ? res(null) : signal.addEventListener("abort", () => res(null), { once: true })))
+
+// cookiesKept is the 额度查询 cookies kept, or, when none are, ego lite's
+// (importEgo): ego lite is asked only while there are none, or once they lapse
+// (panelSession). null is neither.
+async function cookiesKept(state, signal) {
+  return (await readCookies()) ?? importEgo(state, null, signal)
+}
+
+// panelSession asks the panel with the cookies kept, one ask after another,
+// each going on from the cookies the one before left: the SSO re-mints the
+// session on a redirect only once. Cookies that no longer sign in are swapped,
+// once, for ego lite's (importEgo) and the ask made again with them. done()
+// keeps the cookies that changed.
+function panelSession(state, kept, signal) {
+  let jar = kept
+  let swapped = false
+  const onJar = (grown) => (jar = grown)
+  return {
+    async ask(fn) {
+      try {
+        return await fn(jar, onJar)
+      } catch (e) {
+        if (!e?.expired || swapped) throw e
+        swapped = true
+        const fresh = await importEgo(state, kept, signal)
+        if (!fresh) throw e
+        jar = fresh
+        return fn(jar, onJar)
+      }
+    },
+    done: () => (sameJar(kept, jar) ? undefined : keepCookies(jar)),
+  }
+}
+
+// the model rates are the user's, the same on every account: read once for all
+// of them and kept this long
+const RATES_TTL = 5 * 60e3
+
+// modelRates is each model's rate (lib/quota.mjs fetchModelRates), read with
+// the 额度查询 cookies (cookiesKept); none without them or when the panel
+// doesn't answer. It never throws: an expired error out of provider.models
+// would mark the account's sign-in refused, and the cookies are not the account's.
+function modelRates(state) {
+  const kept = state.rates
+  if (kept?.value && Date.now() - kept.at < RATES_TTL) return Promise.resolve(kept.value)
+  if (kept?.flight) return kept.flight
+  // a panel that failed is not asked again for RATES_TTL either; no cookies is
+  // looked for again at once, so a new 额度查询 sign-in counts on the next list
+  const flight = (async () => {
+    // one deadline for ego lite and the panel both: the host gives the models hook 20s
+    const signal = AbortSignal.timeout(15_000)
+    const cookies = await cookiesKept(state, signal)
+    if (!cookies) return new Map()
+    let rates = new Map()
+    try {
+      const panel = panelSession(state, cookies, signal)
+      rates = await panel.ask((jar, onJar) => fetchModelRates(jar, { onJar, signal }))
+      await panel.done()
+    } catch {}
+    if (state.rates?.flight === flight) state.rates = { value: rates, at: Date.now() }
+    return rates
+  })()
+    .catch(() => new Map())
+    .finally(() => state.rates?.flight === flight && (state.rates = undefined))
+  state.rates = { flight }
+  return flight
+}
+
+const withRate = (model, rate) => {
+  if (rate !== undefined) return { ...model, rate }
+  if (!model || !("rate" in model)) return model
+  const { rate: _rate, ...rest } = model
+  return rest
+}
+
 export const BaiduOneAPIPlugin = async ({ client }) => {
   // the signing in flight and the signings that failed, of every account (by
-  // source); an account's own state is only what getAuth gives for it
-  const state = { flights: new Map(), failures: new Map() }
+  // source); an account's own state is only what getAuth gives for it; the
+  // model rates read last (modelRates), and ego lite's cookies being read and
+  // when it last failed to give them (cookiesKept)
+  const state = { flights: new Map(), failures: new Map(), rates: undefined, ego: undefined, egoFailed: 0, egoWhy: "" }
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -395,7 +546,8 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         npm: NPM,
         api: baseURL(),
         website: panelBase(),
-        models: Object.fromEntries(MODELS.map(([id]) => [id, configModel(id)])),
+        decide: true,
+        models: Object.fromEntries([...MODELS, ...IMAGE_MODELS, ...DECISION_MODELS].map(([id]) => [id, configModel(id)])),
       }
     },
     async "chat.headers"(input, output) {
@@ -436,19 +588,17 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         const username = fieldOf(auth.header, "username")
         // a missing or lapsed quota login is the quota's trouble, not the account's:
         // its token is fine, and magpie stops asking an account it was told is signed out
-        const kept = await readCookies()
-        if (!username && !kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
         const signal = options?.signal
+        const kept = signal?.aborted ? await readCookies() : await cookiesKept(state, signal)
+        if (!username && !kept) return { error: "登录「额度查询」以查看额度(会打开浏览器)", signIn: "kept" }
         try {
-          // each ask goes on from the cookies the one before left: the SSO
-          // re-mints the session on a redirect only once
-          let jar = kept
-          const onJar = (grown) => (jar = grown)
+          // lapsed cookies are swapped for ego lite's (panelSession)
+          const panel = kept && panelSession(state, kept, signal)
           const range = dayRange()
           const askStats = () =>
             !kept
               ? Promise.resolve(null)
-              : fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar, signal }).catch((e) => {
+              : panel.ask((jar, onJar) => fetchUsageStats(jar, { username, from: range.from, to: range.today, onJar, signal })).catch((e) => {
                   if (e?.expired && !username) throw e
                   return null
                 })
@@ -458,14 +608,14 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
           if (username) {
             ;[data, stats] = await Promise.all([fetchMonthQuota({ username, token: auth.access, signal }), askStats()])
           } else {
-            data = await fetchQuota(jar, { onJar, signal })
+            data = await panel.ask((jar, onJar) => fetchQuota(jar, { onJar, signal }))
             stats = await askStats()
           }
-          if (kept && !sameJar(kept, jar)) await keepCookies(jar)
+          await panel?.done()
           // magpie names the account on its card from `user`: the account's own name, not the panel's
           return { ...shapeQuota(data, { stats, range, left: quotaLeft() }), user: auth.accountId, signIn: "kept" }
         } catch (e) {
-          if (e?.expired) return { error: "额度登录已过期,请重新登录「额度查询」", signIn: "kept" }
+          if (e?.expired) return { error: `额度登录已过期,请重新登录「额度查询」${state.egoWhy ? `(ego lite: ${state.egoWhy})` : ""}`, signIn: "kept" }
           return { error: e?.message ?? String(e), signIn: "kept" }
         }
       },
@@ -493,6 +643,8 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       async models(provider, { auth, signal } = {}) {
         const acc = upgraded(auth)
         if (!canSend(acc)) return provider.models
+        // asked alongside the gateway's list, within the same 10s
+        const rates = signal?.aborted ? Promise.resolve(new Map()) : modelRates(state)
         let list
         try {
           const timeout = AbortSignal.timeout(10_000)
@@ -506,18 +658,29 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         } catch {
           return provider.models
         }
-        // jev is System One's decision model, not one to chat with
         const ids = (Array.isArray(list) ? list : [])
           .map((m) => (typeof m === "string" ? { id: m } : m))
-          .filter((m) => typeof m?.id === "string" && m.id && !/^jev/i.test(m.id))
-        const tpl = Object.values(provider.models)[0]
+          .filter((m) => typeof m?.id === "string" && m.id)
+        const tpl = Object.values(provider.models).find((m) => !m?.decides && (!m?.api?.npm || m.api.npm === NPM)) ?? Object.values(provider.models)[0]
         if (ids.length === 0 || !tpl) return provider.models
-        return Object.fromEntries(
-          ids.map((m) => [
-            m.id,
-            provider.models[m.id] ?? providerModel(m.id, { tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM }),
-          ]),
-        )
+        const builtinExtra = new Set([...IMAGE_MODELS, ...DECISION_MODELS].map(([id]) => id))
+        // by the exact id: squash would give "DeepSeek-V4-Flash" the rate of "DeepSeek-V4-Flash-内部"
+        const rateOf = await rates
+        return Object.fromEntries([
+          ...ids
+            .filter((m) => !builtinExtra.has(m.id))
+            .map((m) => [
+              m.id,
+              withRate(
+                isDecisionId(m.id)
+                  ? providerModel(m.id, { tpl: provider.models[m.id] ?? tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })
+                  : (provider.models[m.id] ?? providerModel(m.id, { tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })),
+                rateOf.get(m.id),
+              ),
+            ]),
+          ...IMAGE_MODELS.map(([id]) => [id, withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id))]),
+          ...DECISION_MODELS.map(([id]) => [id, withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id))]),
+        ])
       },
     },
   }

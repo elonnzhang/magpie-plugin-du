@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { EFFORTS, INPUTS, MODELS, configModel, specOf } from "../lib/models.mjs"
+import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, configModel, isDecisionId, providerModel, specOf } from "../lib/models.mjs"
 
 // what the gateway's /v1/models gave on 2026-11-26
 const GATEWAY = [
@@ -158,5 +158,150 @@ describe("the table", () => {
       expect(input, id).toContain("text")
       for (const i of input) expect(INPUTS, id).toContain(i)
     }
+  })
+})
+
+describe("image models", () => {
+  test("lists Grok, GPT and Gemini image models once each with their protocol and output modalities", () => {
+    const ids = IMAGE_MODELS.map(([id]) => id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).toEqual([
+      "grok-imagine-image-2.0",
+      "grok-imagine-image-quality",
+      "grok-imagine-image",
+      "gpt-image-2.6-sunburst",
+      "gpt-image-2.6-flare",
+      "gpt-image-2.5-sunburst",
+      "gpt-image-2.5-flare",
+      "gpt-image-2",
+      "gemini-3.1-flash-image-preview",
+      "gemini-3-pro-image-preview",
+    ])
+    for (const [id, name, npm, input, outputs] of IMAGE_MODELS) {
+      expect(specOf(id)).toMatchObject({ id, name, npm, input, outputs })
+      expect(input, id).toContain("text")
+      expect(outputs, id).toContain("image")
+    }
+  })
+
+  test("configModel and providerModel declare OpenAI-compatible image-only models for Grok/GPT and Google multimodal models for Gemini", () => {
+    const tpl = { id: "Opus 5.5", providerID: "baidu-oneapi", api: { id: "Opus 5.5", url: "https://gw/v1", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } }
+    for (const id of ["grok-imagine-image", "gpt-image-2"]) {
+      expect(configModel(id)).toEqual({
+        name: specOf(id).name,
+        provider: { npm: IMAGE_NPM },
+        tool_call: false,
+        reasoning: false,
+        modalities: { input: ["text", "image"], output: ["image"] },
+      })
+      expect(providerModel(id, { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })).toMatchObject({
+        id,
+        api: { id, url: "https://gw/v1", npm: IMAGE_NPM },
+        capabilities: {
+          toolcall: false,
+          reasoning: false,
+          attachment: true,
+          input: { text: true, image: true, video: false, audio: false, pdf: false },
+          output: { text: false, image: true, video: false, audio: false, pdf: false },
+        },
+        variants: {},
+      })
+    }
+
+    expect(configModel("gemini-3.1-flash-image-preview")).toEqual({
+      name: "Gemini 3.1 Flash Image Preview",
+      provider: { npm: GEMINI_NPM },
+      limit: { context: 131_072, output: 32_768 },
+      tool_call: false,
+      reasoning: false,
+      modalities: { input: ["text", "image"], output: ["text", "image"] },
+    })
+    expect(providerModel("gemini-3-pro-image-preview", { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })).toMatchObject({
+      id: "gemini-3-pro-image-preview",
+      api: { id: "gemini-3-pro-image-preview", url: "https://gw/v1", npm: GEMINI_NPM },
+      limit: { context: 131_072, output: 32_768 },
+      capabilities: {
+        toolcall: false,
+        reasoning: false,
+        attachment: true,
+        input: { text: true, image: true, video: false, audio: false, pdf: false },
+        output: { text: true, image: true, video: false, audio: false, pdf: false },
+      },
+      variants: {},
+    })
+  })
+})
+
+describe("decision models", () => {
+  test("lists jev-latest and nimble-latest and recognizes versioned decision ids", () => {
+    expect(DECISION_MODELS.map(([id]) => id)).toEqual(["jev-latest", "nimble-latest"])
+    expect(isDecisionId("jev-latest")).toBe(true)
+    expect(isDecisionId("jev-1.13.0")).toBe(true)
+    expect(isDecisionId("nimble-latest")).toBe(true)
+    expect(isDecisionId("GLM-5.3")).toBe(false)
+    expect(specOf("jev-1.13.0")).toMatchObject({ id: "jev-1.13.0", name: "jev-1.13.0", decides: true })
+  })
+
+  test("configModel and providerModel mark decision models with decides: true and no text output", () => {
+    const tpl = { id: "Opus 5.5", providerID: "baidu-oneapi", api: { id: "Opus 5.5", url: "https://gw/v1", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } }
+    for (const [id, name] of DECISION_MODELS) {
+      expect(configModel(id)).toEqual({
+        name,
+        decides: true,
+        tool_call: false,
+        reasoning: false,
+        modalities: { input: ["text"], output: [] },
+      })
+      expect(providerModel(id, { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })).toMatchObject({
+        id,
+        name,
+        decides: true,
+        limit: { context: 0, output: 0 },
+        capabilities: {
+          toolcall: false,
+          reasoning: false,
+          attachment: false,
+          input: { text: true, image: false, video: false, audio: false, pdf: false },
+          output: { text: false, image: false, video: false, audio: false, pdf: false },
+        },
+        variants: {},
+      })
+    }
+  })
+
+  test("providerModel strips decides and rate from tpl and restores chat capabilities", () => {
+    const polluted = {
+      id: "jev-latest",
+      providerID: "baidu-oneapi",
+      decides: true,
+      rate: "5x",
+      options: { keep: true },
+      api: { id: "jev-latest", url: "https://gw/v1", npm: "@ai-sdk/anthropic" },
+      limit: { context: 0, output: 0 },
+      capabilities: {
+        toolcall: false,
+        reasoning: false,
+        attachment: false,
+        input: { text: true, image: false, video: false, audio: false, pdf: false },
+        output: { text: false, image: false, video: false, audio: false, pdf: false },
+      },
+    }
+    const chat = providerModel("GLM-5.3", { tpl: polluted, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })
+    expect(chat.decides).toBeUndefined()
+    expect(chat.rate).toBeUndefined()
+    expect(chat.options).toEqual({ keep: true })
+    expect(chat.capabilities).toMatchObject({
+      toolcall: true,
+      reasoning: true,
+      output: { text: true, image: false, video: false, audio: false, pdf: false },
+    })
+
+    const img = providerModel("grok-imagine-image", { tpl: polluted, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })
+    expect(img.decides).toBeUndefined()
+    expect(img.rate).toBeUndefined()
+
+    const dec = providerModel("jev-latest", { tpl: polluted, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })
+    expect(dec.decides).toBe(true)
+    expect(dec.rate).toBeUndefined()
   })
 })

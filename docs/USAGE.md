@@ -68,7 +68,7 @@ magpie plugin login baidu-oneapi
 | `ducc → ducc`、`ducx → ducx` | 运行本地 `ducc` 或 `ducx` | `ducc` / `ducx` | 对应客户端已登录 |
 | `gen/ducc → ducc`、`gen/ducx → ducx`、`gen/dush → dush`、`gen/dupi → dupi` | 运行 `scripts/du-generate-auth` 直连鉴权服务 | `ducc` / `ducx` / `dush` / `dupi` | `~/.comate/login-user` 登录态 + `.env` |
 | `ducc → dush`、`ducc → duoc`、`ducc → dupi`、`ducc → ai-worker`、`ducc → ai-search`、`ducc → ai-chat-box`、`ducc → hermes` | 先用 `ducc` 签（失败则用 `ducx`），再将 header 的 `source` 改写为所选源 | 所选的目标源 | `ducc` 或 `ducx` 已登录 |
-| `额度查询(浏览器登录)` | 打开浏览器完成统一认证取 cookie（同时用客户端签一个账号） | 签发客户端自身 | 本地装有 Chrome / Edge / Brave / Chromium |
+| `额度查询(浏览器登录)` | 取 cookie：先从 ego lite 导入，导入不了再打开浏览器完成统一认证（同时用客户端签一个账号） | 签发客户端自身 | `ego-browser` 能运行且 ego lite 打开了 cookie 读取开关，或本地装有 Chrome / Edge / Brave / Chromium |
 
 ### 多账号与自动续期机制
 
@@ -115,15 +115,45 @@ curl -sS "http://127.0.0.1:<端口>/v1/messages" \
 
 `~/.config/magpie/providers.json#providers["baidu-oneapi"].models[]`
 
+### 生图与改图模型
+
+插件内置了 OneAPI 的三组生图/改图模型：
+
+- **Grok（推荐）**：`grok-imagine-image-2.0`、`grok-imagine-image-quality`、`grok-imagine-image`（走 `/v1/images/generations` 与 `/v1/images/edits`，插件自动归一化 Grok 的合法尺寸并过滤不兼容参数）。
+- **GPT**：`gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.5-flare`、`gpt-image-2`（走 `/v1/images/generations` 与 multipart `/v1/images/edits`）。
+- **Gemini**：`gemini-3.1-flash-image-preview`、`gemini-3-pro-image-preview`（插件自动改写到 `/v1beta/models/...` 并兼容非流式回退，同时支持生图、改图与图片理解）。
+
+在 magpie 的 **设置 › 模型 › 生图** 中选择 `baidu-oneapi/<模型 ID>` 后，各 Agent 的内置 `generate_image` 工具或网关的 `/v1/images/generations`、`/v1/images/edits` 接口均可直接调用：
+
+```sh
+curl -sS "http://127.0.0.1:<端口>/v1/images/generations" \
+  -H "x-api-key: <caller-key>" \
+  -H "content-type: application/json" \
+  -d '{"model":"baidu-oneapi/grok-imagine-image","prompt":"生成一张暹罗猫照片","size":"1024x1024"}'
+```
+
+### 决策模型（System One）
+
+插件声明了 `decide: true` 并内置 OneAPI 的决策模型 `jev-latest`（外部）与 `nimble-latest`（内部），复用当前账号凭证直连 `/v1/systemone`。决策模型会自动对所有对话 Agent 隐藏，仅用于 magpie 路由组分类器以及网关的 `/v1/systemone`、`/v1/decisions` 接口：
+
+```sh
+curl -sS "http://127.0.0.1:<端口>/v1/systemone" \
+  -H "authorization: Bearer <caller-key>" \
+  -H "content-type: application/json" \
+  -d '{"model":"baidu-oneapi/jev-latest","state":"我的付款连续失败三天，请尽快处理。","questions":{"urgent":{"type":"noul","instructions":"这条消息是否需要紧急处理？"}}}'
+```
+
 ## 5. 查看额度与用量明细
 
 额度属于用户维度，在多账号下**仅显示在 magpie 标记为「首选」的那个账号卡片上**：
 
 1. **本月总额度（免浏览器登录）**：只要账号 header 里带有用户名，插件直接从公开接口读取本月总额度与已用/剩余金额，开箱即用。
-2. **今日、本周及各客户端花费明细（需一次浏览器登录）**：
-   - 运行 `magpie plugin login baidu-oneapi`，选择 `额度查询(浏览器登录)`。
+2. **今日、本周及各客户端花费明细**：
+   - 用量明细和倍率都用一份 cookie 读。还没有 cookie，或 cookie 已失效时，插件会从 ego lite 导入一次（只在这两种时候会在 ego lite 里短暂开一个标签页），之后每次刷新只用 cookie。导入要求 `ego-browser` 能运行、ego lite 已登录 OneAPI，并在 `ego://flags/#allow-ego-node-cdp-cookie-reads` 打开 cookie 读取开关后重启过 ego lite。导入失败后 1 小时内不再自动试。
+   - 没有 ego lite，或导入不了时，运行 `magpie plugin login baidu-oneapi`，选择 `额度查询(浏览器登录)`。这一步也会先试从 ego lite 导入，导入成功就不开浏览器。
    - 在弹出的独立浏览器窗口中完成统一认证登录，检测到登录成功后窗口会自动关闭。
-   - 捕获的 cookie 保存在 `~/.config/magpie/plugin/baidu-oneapi/quota-cookies.json`（权限 `0600`），所有账号共用。短期会话失效时插件会自动跟随 SSO 重定向续期；直到长期统一认证 cookie 彻底过期时，按同样步骤重登一次即可。
+   - 捕获的 cookie 保存在 `~/.config/magpie/plugin/baidu-oneapi/quota-cookies.json`（权限 `0600`），所有账号共用。短期会话失效时插件会自动跟随 SSO 重定向续期；长期统一认证 cookie 过期时，插件先从 ego lite 重新导入，成功就接着用新的 cookie，用户不会察觉；导入不了时，用量卡片退回只显示本月总额度（header 里没有用户名的账号会提示重新登录「额度查询」），按同样步骤重登一次即可。
+   - 同一份 cookie 还用来读 OneAPI「模型状态」页上的模型倍率（如 `0.2x`），刷新模型列表时带给 magpie，显示在模型旁。没有 cookie 时模型不带倍率；页面上没列出的模型也没有。
 3. **已用 / 剩余（Used / Left）切换**：跟随 magpie 设置里的 Used / Left 开关自动切换本月额度的已用与剩余视图，今日/本周及客户端花费占比条保持正向显示。
 
 ## 6. 在外部脚本或工具中单独获取凭证
@@ -192,4 +222,4 @@ bun scripts/models-diff.mjs --gateway gw.json --models-dev api.json      # 离�
 | `generate-*` 报错 `multiple accounts in …` | `~/.comate/login-user` 下存在多个账号文件 | 设置 `BAIDU_CC_USERNAME=<用户名>` 指定要使用的账号 |
 | `generate-*` 报错 `jwt/model returned {"code":426,…}` | 默认上报的客户端版本号低于服务端最低要求 | 设置 `DU_VERSION=<新版本号>` 后重试 |
 | 额度卡片只有本月总额度，没有今日/本周明细 | 尚未执行「额度查询」浏览器登录，或旧 cookie 已失效 | 运行 `magpie plugin login baidu-oneapi` 选择 `额度查询(浏览器登录)` |
-| 额度登录报错 `no Chrome/Edge/Brave/Chromium found` | 默认路径下未找到受支持的 Chromium 系浏览器 | 安装浏览器，或设置 `MAGPIE_ONEAPI_BROWSER` 指向浏览器可执行文件 |
+| 额度登录报错 `no ego lite/Chrome/Edge/Brave/Chromium found` | 默认路径下未找到受支持的 Chromium 系浏览器 | 安装浏览器，或设置 `MAGPIE_ONEAPI_BROWSER` 指向浏览器可执行文件 |

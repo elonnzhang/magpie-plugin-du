@@ -23,7 +23,7 @@ async function diff(gateway, api) {
 }
 
 test("prints a row for a model the gateway added, the table's models it didn't list, and what models.dev now says otherwise", async () => {
-  const gateway = { data: [{ id: "Opus 5.5" }, { id: "Kimi K3.2 Pro" }, { id: "Mystery-1" }, { id: "jev-decision" }] }
+  const gateway = { data: [{ id: "Opus 5.5" }, { id: "Kimi K3.2 Pro" }, { id: "Mystery-1" }, { id: "jev-decision" }, { id: "nimble-latest" }, { id: "grok-imagine-image" }] }
   const api = {
     anthropic: { models: { "claude-opus-5-5": { id: "claude-opus-5-5", name: "Claude Opus 5.5", limit: { context: 2000000, output: 128000 }, modalities: { input: ["pdf", "text", "image"] }, reasoning_options: effort(["max", "low", "medium", "high", "xhigh"]) } } },
     moonshotai: { models: { "kimi-k3.2-pro": { id: "kimi-k3.2-pro", name: "Kimi K3.2 Pro", limit: { context: 1048576, output: 262144 }, modalities: { input: ["text", "image"] }, reasoning_options: [{ type: "toggle" }] } } },
@@ -36,6 +36,7 @@ test("prints a row for a model the gateway added, the table's models it didn't l
   expect(r.stdout).not.toContain("  Opus 5.5\n")
   expect(r.stdout).toContain("Differs from models.dev (1):\n  Opus 5.5 context: 1000000 -> 2000000\n")
   expect(r.stdout).not.toContain("jev")
+  expect(r.stdout).not.toContain("nimble")
 })
 
 test("says so when the table agrees, and fails with why when a file can't be read", async () => {

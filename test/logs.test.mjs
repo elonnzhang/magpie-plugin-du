@@ -26,7 +26,7 @@ afterAll(() => server.stop(true))
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneapi-logs-test-"))
-  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_DATA_DIR", "XDG_CONFIG_HOME"]) saved[k] = process.env[k]
+  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "MAGPIE_ONEAPI_DATA_DIR", "XDG_CONFIG_HOME"]) saved[k] = process.env[k]
   const ducc = join(dir, "ducc")
   writeFileSync(
     ducc,
@@ -46,6 +46,8 @@ exit 1
     MAGPIE_GENERATE_AUTH_PATH: join(dir, "no-generate"),
     MAGPIE_ONEAPI_BASE: `http://127.0.0.1:${server.port}/v1`,
     MAGPIE_ONEAPI_BROWSER: join(dir, "no-browser"),
+    // no ego lite in tests: the real one would ask the panel
+    MAGPIE_ONEAPI_EGO: join(dir, "no-ego"),
     MAGPIE_ONEAPI_DATA_DIR: dir,
     XDG_CONFIG_HOME: join(dir, "xdg"),
   })

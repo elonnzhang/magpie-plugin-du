@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { EFFORTS, INPUTS, MODELS, squash } from "../lib/models.mjs"
+import { EFFORTS, IMAGE_MODELS, INPUTS, MODELS, isDecisionId, squash } from "../lib/models.mjs"
 import { gatewayBase } from "../lib/quota.mjs"
 import { clientUA } from "../lib/user-agent.mjs"
 
@@ -94,9 +94,10 @@ function report(gateway, api) {
 try {
   const { values } = parseArgs({ options: { gateway: { type: "string" }, "models-dev": { type: "string" }, source: { type: "string", default: "ducc" } } })
   const body = values.gateway ? readJSON(values.gateway) : await askGateway(values.source)
+  const imageIds = new Set(IMAGE_MODELS.map(([id]) => id))
   const gateway = (body?.data ?? body?.models ?? [])
     .map((m) => (typeof m === "string" ? m : m?.id))
-    .filter((id) => typeof id === "string" && id && !/^jev/i.test(id))
+    .filter((id) => typeof id === "string" && id && !isDecisionId(id) && !imageIds.has(id))
   const api = values["models-dev"] ? readJSON(values["models-dev"]) : await askModelsDev()
   console.log(report(gateway, api))
 } catch (e) {
