@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, RESPONSES_NPM, configModel, isDecisionId, isResponsesId, providerModel, specOf } from "../lib/models.mjs"
+import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, RESPONSES_NPM, configModel, isDecisionId, isResponsesId, providerModel, publicModelId, specOf, upstreamModelId } from "../lib/models.mjs"
 
 // what the gateway's /v1/models gave on 2026-11-26
 const GATEWAY = [
@@ -131,6 +131,81 @@ describe("configModel", () => {
 
   test("a model the table doesn't know is 200K in and 32K out", () => {
     expect(configModel("Brand-New 1").limit).toEqual({ context: 200_000, output: 32_000 })
+  })
+
+  test("Magpie can match old model picks without inheriting the template's former IDs", () => {
+    const tpl = { id: "Fable 5.2 exp", former: ["Fable 5.2 尝鲜"] }
+    for (const [id] of MODELS) {
+      const pub = publicModelId(id)
+      const former = id === pub ? undefined : [id]
+      expect(configModel(pub).former, pub).toEqual(former)
+      expect(providerModel(pub, { tpl }).former, pub).toEqual(former)
+    }
+  })
+
+  test("other non-ASCII model IDs also round-trip through a printable Codex routing hint", () => {
+    for (const id of ["DeepSeek-V4-Flash-内部", "Fable 6 预览", "模型 100%", "gpt-6.3-astra-低风控", "gpt-6.3-astra-内部-低风控"]) {
+      const pub = publicModelId(id)
+      const hint = `model=baidu-oneapi/${pub};tier=priority`
+      expect(hint).toMatch(/^[\x20-\x7e]+$/)
+      expect(new Headers({ "x-codex-routing-hint": hint }).get("x-codex-routing-hint")).toBe(hint)
+      expect(upstreamModelId(pub)).toBe(id)
+    }
+  })
+
+  test("maps non-ASCII gateway IDs to pure-ASCII public IDs while preserving display name and upstream api.id", () => {
+    const tpl = { id: "Opus 5.5", providerID: "baidu-oneapi", api: { id: "Opus 5.5", url: "https://gw/v1", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } }
+    for (const [upstream, pub] of [
+      ["gpt-6.3-astra-低风控", "gpt-6.3-astra-low-risk"],
+      ["gpt-6.2-sol-低风控", "gpt-6.2-sol-low-risk"],
+      ["gpt-6.2-astra-低风控", "gpt-6.2-astra-low-risk"],
+      ["gpt-6.4-astra-低风控", "gpt-6.4-astra-low-risk"],
+      ["Fable 5.2 尝鲜", "Fable 5.2 exp"],
+    ]) {
+      expect(publicModelId(upstream)).toBe(pub)
+      expect(upstreamModelId(pub)).toBe(upstream)
+      expect(upstreamModelId(upstream)).toBe(upstream)
+      expect(pub).toMatch(/^[\x20-\x7e]+$/)
+    }
+
+    // ASCII models (including -Preview/-preview/exp suffixes) pass through unchanged
+    for (const id of ["Opus 5.5", "gpt-6.3-astra", "ERNIE-5.5-Flash-Preview", "gemini-3.1-flash-image-preview", "Some Model exp"]) {
+      expect(publicModelId(id), id).toBe(id)
+      expect(upstreamModelId(id), id).toBe(id)
+    }
+
+    // Every built-in model row produces a printable ASCII public ID (safe for HTTP/WS headers)
+    for (const [id] of [...MODELS, ...IMAGE_MODELS, ...DECISION_MODELS]) {
+      expect(publicModelId(id), id).toMatch(/^[\x20-\x7e]+$/)
+    }
+
+    expect(specOf("gpt-6.3-astra-low-risk")).toMatchObject({
+      id: "gpt-6.3-astra-low-risk",
+      name: "gpt-6.3-astra-低风控",
+      context: 1_050_000,
+      output: 128_000,
+      input: ["text", "image", "audio", "pdf"],
+    })
+    expect(configModel("gpt-6.3-astra-low-risk")).toMatchObject({
+      id: "gpt-6.3-astra-低风控",
+      name: "gpt-6.3-astra-低风控",
+      provider: { npm: RESPONSES_NPM },
+    })
+    expect(providerModel("gpt-6.3-astra-low-risk", { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })).toMatchObject({
+      id: "gpt-6.3-astra-low-risk",
+      name: "gpt-6.3-astra-低风控",
+      api: { id: "gpt-6.3-astra-低风控", npm: RESPONSES_NPM },
+    })
+
+    expect(configModel("Fable 5.2 exp")).toMatchObject({
+      id: "Fable 5.2 尝鲜",
+      name: "Claude Fable 5.2 尝鲜",
+    })
+    expect(providerModel("Fable 5.2 exp", { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" })).toMatchObject({
+      id: "Fable 5.2 exp",
+      name: "Claude Fable 5.2 尝鲜",
+      api: { id: "Fable 5.2 尝鲜", npm: "@ai-sdk/anthropic" },
+    })
   })
 })
 

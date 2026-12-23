@@ -23,6 +23,16 @@ describe("grokImageSize", () => {
 })
 
 describe("geminiV1BetaUrl", () => {
+  test("normalizes a trailing slash before building both Gemini endpoints", () => {
+    for (const prefix of ["v1/", "v1beta/", ""]) {
+      expect(geminiV1BetaUrl(`https://gw/${prefix}models/gemini:streamGenerateContent/?alt=sse`)).toEqual({
+        url: "https://gw/v1beta/models/gemini:streamGenerateContent?alt=sse",
+        stream: true,
+        fallbackUrl: "https://gw/v1beta/models/gemini:generateContent",
+      })
+    }
+  })
+
   test("rewrites /v1/models/:streamGenerateContent and :generateContent to /v1beta", () => {
     expect(geminiV1BetaUrl("https://oneapi-comate.baidu-int.com/v1/models/gemini-3.1-flash-image-preview:streamGenerateContent?alt=sse")).toEqual({
       url: "https://oneapi-comate.baidu-int.com/v1beta/models/gemini-3.1-flash-image-preview:streamGenerateContent?alt=sse",
@@ -56,6 +66,19 @@ describe("jsonToSseResponse", () => {
 })
 
 describe("prepareImageRequest", () => {
+  test("Grok edits preserve the supplied mask and response options or leave the JSON intact", async () => {
+    const image = "data:image/png;base64,QUJD"
+    const input = { model: "grok-imagine-image", image, mask: { url: image }, user: "fixture", response_format: "b64_json" }
+    const request = { url: "https://gw/v1/images/edits", method: "POST", headers: new Headers({ "content-type": "application/json" }) }
+    const result = await prepareImageRequest({ ...request, body: JSON.stringify(input) })
+    const form = await new Response(result.body, { headers: result.headers }).formData()
+    expect(await form.get("mask").text()).toBe("ABC")
+    expect(form.get("user")).toBe(input.user)
+    expect(form.get("response_format")).toBe(input.response_format)
+    const body = JSON.stringify({ ...input, mask: "https://example.invalid/mask.png" })
+    expect((await prepareImageRequest({ ...request, body })).body).toBe(body)
+  })
+
   test("normalizes Grok /images/generations size and drops unsupported OpenAI-only fields, leaving GPT untouched", async () => {
     const grok = await prepareImageRequest({
       url: "https://gw/v1/images/generations",

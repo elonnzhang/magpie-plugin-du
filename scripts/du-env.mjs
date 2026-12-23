@@ -1,21 +1,21 @@
 import { spawnSync } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { issuedAt, sanitizeHeader } from "../lib/header.mjs"
-import { writeAtomic } from "../lib/paths.mjs"
+import { withFileLock, writeAtomic } from "../lib/paths.mjs"
 import { clientHome, probe, run } from "../lib/probe.mjs"
 
 const usage = "usage: du-env.node <token|header|pair|refresh> [ducc|ducx|dush]"
 const validity = 7 * 24 * 3600
-const home = homedir()
+const home = clientHome()
 const cacheDir = join(home, ".cache", "du-env")
-process.umask(0o077)
+if (process.platform !== "win32") process.umask(0o077)
 
 function signerEnv() {
   const realHome = clientHome()
-  const env = { ...process.env, MAGPIE_ONEAPI_HOME: realHome, HOME: realHome }
+  const env = { ...process.env, MAGPIE_ONEAPI_HOME: realHome, HOME: realHome, USERPROFILE: realHome }
   for (const name of ["DUCC_AUTH_TOKEN", "ONEAPI_AUTH_TOKEN", "COMATE_CUSTOM_HEADER", "COMATE_AUTH_TOKEN", "DUCC_SESSION_KEY",
     "BAIDU_CC_PLATFORM_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR"]) delete env[name]
   return env
@@ -82,22 +82,21 @@ async function main(args) {
     return 2
   }
   const cache = join(cacheDir, `credentials.${source}.json`)
-  if (internal === "--locked") {
+  const execute = async () => {
     const pair = await credentials(command, source, cache)
     if (command !== "refresh") console.log(command === "pair" ? JSON.stringify(pair) : pair[command])
     return 0
   }
 
-  // Both lock utilities keep an OS lock for the lifetime of the worker. The
-  // lock file stays in place so every process locks the same inode.
-  const lock = `${cache}.lock`
+  if (process.platform === "win32") return withFileLock(cache, execute, 130_000)
+  if (internal === "--locked") return execute()
   const platforms = { darwin: ["lockf", "-k", "-t", "130"], linux: ["flock", "-x", "-o", "-w", "130"] }
   const locker = platforms[process.platform]
-  if (!locker) throw new Error("requires macOS or Linux")
+  if (!locker) throw new Error("requires Windows, macOS or Linux")
   const [program, ...options] = locker
   await mkdir(cacheDir, { recursive: true, mode: 0o700 })
   const worker = [process.execPath, fileURLToPath(import.meta.url), command, source, "--locked"]
-  const result = spawnSync(program, [...options, lock, ...worker], { stdio: "inherit" })
+  const result = spawnSync(program, [...options, `${cache}.lock`, ...worker], { stdio: "inherit" })
   if (result.error) throw new Error(`could not start ${program} (${result.error.code ?? "error"})`)
   return result.status ?? 1
 }

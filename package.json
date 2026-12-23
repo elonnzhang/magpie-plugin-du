@@ -59,10 +59,13 @@
     "scripts/du-env",
     "scripts/du-env.node",
     "scripts/du-env.mjs",
+    "scripts/du-generate-auth.mjs",
     "scripts/du-generate-auth",
+    "scripts/models-diff.mjs",
     ".env.example",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "docs"
   ],
   "scripts": {
     "test": "bun test",

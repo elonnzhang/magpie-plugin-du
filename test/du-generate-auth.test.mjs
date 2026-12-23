@@ -2,9 +2,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { generate } from "../lib/generate.mjs"
 
 // the real script, against a local server that answers as the auth server does
-const SCRIPT = new URL("../scripts/du-generate-auth", import.meta.url).pathname
+const SCRIPT = fileURLToPath(new URL("../scripts/du-generate-auth", import.meta.url))
+const NODE_SCRIPT = fileURLToPath(new URL("../scripts/du-generate-auth.mjs", import.meta.url))
 const have = Bun.which("curl") && Bun.which("jq")
 const it = have ? test : test.skip
 
@@ -46,12 +49,38 @@ const good = () => `AUTH_PROD=${URL_OF()}\nCLIENT_TOKEN_PROD=ct-prod\nAUTH_TEST=
 async function run(args, env = {}, script = SCRIPT) {
   const cwd = join(dir, "work")
   mkdirSync(cwd, { recursive: true })
-  const p = Bun.spawn(["bash", script, ...args], { cwd, env: { PATH: process.env.PATH, HOME: join(dir, "home"), ...env }, stdout: "pipe", stderr: "pipe" })
+  const program = script === NODE_SCRIPT ? "node" : "bash"
+  const p = Bun.spawn([program, script, ...args], { cwd, env: { PATH: process.env.PATH, HOME: join(dir, "home"), USERPROFILE: join(dir, "home"), ...env }, stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr, status] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
   return { status, stdout, stderr }
 }
 
 describe("du-generate-auth reads its addresses and tokens from .env", () => {
+  test("Node script selects a single login, handles spaces and requires an explicit choice for multiple users", async () => {
+    const config = { DU_ENV_FILE: envFile(good()) }
+    const home = join(dir, "home")
+    const first = await run(["json", "ducx"], config, NODE_SCRIPT)
+    expect(first.status).toBe(0)
+    expect(JSON.parse(JSON.parse(first.stdout).header).source).toBe("ducx")
+    expect(seen).toHaveLength(2)
+    writeFileSync(join(home, ".comate", "login-user", "second user"), "fixture")
+    const ambiguous = await run(["json"], config, NODE_SCRIPT)
+    expect(ambiguous.status).toBe(1)
+    expect(ambiguous.stderr).toContain("multiple accounts")
+    expect(seen).toHaveLength(2)
+    const signed = await generate("generate-ducc", { env: { ...config, MAGPIE_GENERATE_AUTH_PATH: NODE_SCRIPT, MAGPIE_ONEAPI_HOME: home, BAIDU_CC_USERNAME: "second user" } })
+    expect(signed.source).toBe("generate-ducc")
+    expect(seen[2].query.accessToken === "fixture").toBe(true)
+  })
+
+  test("Node script rejects redirect responses before forwarding any credentials", async () => {
+    reply = () => Response.redirect(`${URL_OF()}/unexpected`, 302)
+    const result = await run(["json"], { DU_ENV_FILE: envFile(good()) }, NODE_SCRIPT)
+    expect(result.status).toBe(1)
+    expect(seen).toHaveLength(1)
+    expect(result.stderr).not.toContain("accessToken")
+  })
+
   it("DU_ENV_FILE names the file: the server, the client token, and the login under $HOME", async () => {
     const r = await run(["json", "ducx"], { DU_ENV_FILE: envFile(`${good()}LOGIN_DIR=$HOME/.comate/login-user\n`) })
     expect(r.stderr).toBe("")
@@ -104,11 +133,15 @@ describe("du-generate-auth reads its addresses and tokens from .env", () => {
     const args = join(dir, "curl-args")
     mkdirSync(bin)
     writeFileSync(join(bin, "curl"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${args}"\nexec "${Bun.which("curl")}" "$@"\n`, { mode: 0o700 })
+    writeFileSync(join(bin, "jq"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${args}"\nexec "${Bun.which("jq")}" "$@"\n`, { mode: 0o700 })
     const r = await run(["json"], { DU_ENV_FILE: envFile(good()), PATH: `${bin}:${process.env.PATH}` })
     expect(r.status).toBe(0)
     expect(seen[0]).toMatchObject({ client: "ct-prod", query: { accessToken: "Bearer-jwt-abc" } })
     expect(seen[1]).toMatchObject({ client: "ct-prod", key: "mt-1" })
     const passed = await Bun.file(args).text()
+    expect(passed.split("\n")).not.toContain("sig")
+    expect(passed.split("\n")).not.toContain("sk")
+    expect(passed).not.toContain(JSON.parse(r.stdout).header)
     expect(passed).toContain("/api/rest/v1/jwt/model")
     for (const secret of ["Bearer-jwt-abc", "ct-prod", "mt-1"]) expect(passed).not.toContain(secret)
   })

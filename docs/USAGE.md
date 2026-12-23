@@ -11,11 +11,11 @@
 1. 安装并登录 `ducc` 或 `ducx`，确认客户端自身可以正常对话。
 2. 若客户端不在 `PATH` 或默认安装位置（`~/.comate/baidu-cc/bin/ducc`、`~/.comate/.baidu-cx/baidu-cx/bin/ducx`），设置 `MAGPIE_DUCC_PATH` 或 `MAGPIE_DUCX_PATH`。
 
-### 方式 B：不装客户端，直连鉴权服务（`generate-*`）【暂不提供】
+### 方式 B：不装客户端，直连鉴权服务（`generate-*`）
 
 只要机器上有 Comate 登录态（`~/.comate/login-user/<用户名>`，曾登录过 ducc、ducx、dush 或 Comate 插件即会生成），无需安装客户端二进制：
 
-1. 确认系统已安装 `bash`、`curl`、`jq`。
+1. macOS/Linux 确认系统已安装 `bash`、`curl`、`jq`。Windows 插件使用宿主的 JavaScript 运行时执行 `scripts/du-generate-auth.mjs`，单独使用命令行时可用 Node.js 18 或更新版本。
 2. 在插件目录创建 `.env` 并填入鉴权服务地址与 client token：
 
    ```sh
@@ -73,8 +73,8 @@ magpie plugin login baidu-oneapi
 ### 多账号与自动续期机制
 
 - **一源一号**：每个计费源登录一次即生成一个独立账号，名称为 `<用户名> - <计费源>`（如 `zhangjiabin02 - ducc`、`zhangjiabin02 - generate-ducx`）。重复登录同一计费源只会覆盖该账号，不影响其他账号。
-- **轮换与固定首选**：登录多个计费源后，magpie 会在可用账号间调度，某个账号限流或失效时自动切到下一个。想固定走某一个源时，在 magpie 中将该账号设为「首选」，或停用其余账号。
-- **自动续期与重签**：`comate_custom_header` 有效期为 7 天，插件从第 6 天起通过 `auth.refresh` 在后台自动重签；请求遇到网关返回 `401` 或 `403`（且当前凭证不是同一分钟内刚签出的）时，也会自动重签并重试一次。账号之间不共享也不借用彼此的凭证。
+- **账号与计费源**　magpie 先调度账号，插件再按模型决定计费源。想固定走某一个源时，将 `modelSourceRules` 设为空数组，再只启用该账号。
+- **自动续期与重签**　`comate_custom_header` 有效期为 7 天，插件从第 6 天起通过 `auth.refresh` 在后台续期。签发用户与原账号不一致时拒绝写回。跨源请求可复用同一用户名的有效凭证。
 
 ### 按模型设置计费源（插件选项）
 
@@ -84,19 +84,19 @@ magpie plugin login baidu-oneapi
 
 ```json
 {
-  "modelSources": {
-    "Claude*": "ducc",
-    "Opus*": "ducc",
-    "Fable*": "ducc",
-    "gpt-*": "ducx",
-    "deepseek-*": "dush"
-  }
+  "modelSourceRules": [
+    { "pattern": "Claude*", "source": "ducc" },
+    { "pattern": "Opus*", "source": "ducc" },
+    { "pattern": "Fable*", "source": "ducc" },
+    { "pattern": "gpt-*", "source": "ducx" },
+    { "pattern": "deepseek-*", "source": "dush" }
+  ]
 }
 ```
 
-- **匹配规则**：精确模型 ID 优先于通配符 `*`（不区分大小写）；通配符按声明顺序匹配。将某模型的值设为 `""` 或 `null` 可跳过后续通配符直接走当前账号；将 `modelSources` 设为 `{}` 可关闭全部默认规则。
+- **匹配规则**　精确模型 ID 优先，通配符 `*` 按数组顺序匹配，均忽略大小写。公开 ID 和上游中文 ID 都能匹配。同一模型同时配置两条精确规则时，公开 ID 优先。将 `source` 设为 `""` 或 `null` 可直接使用当前账号。`modelSourceRules` 优先于旧版 `modelSources` 对象，面板保存后只保留数组。旧对象在宿主中可能已按键排序，迁移时请检查通配符顺序，特别是 `*` 的位置。
 - **跨源签名与缓存**：映射到可借用源（`dush`、`duoc`、`dupi`、`ai-worker`、`ai-search`、`ai-chat-box`、`hermes`）时直接复用当前账号签名仅改写 `source`；映射到另一个强校验源（如当前登录的是 `ducc`，而模型指定了 `ducx`）时，插件会自动调用对应客户端（或 `generate-*` 账号下的 `generate-ducx`）签发真实凭证并缓存到 `~/.config/magpie/plugin/baidu-oneapi/signer-creds.json`（权限 `0600`），避免产生 `*-untrusted` 记录。
-- **回退策略**：当目标强校验源在本机不可用（例如未安装 `ducx`）时，默认回退到当前账号原计费源发出请求并记录告警；若希望签发失败时直接报错阻止，可在选项中追加 `"modelSourceFallback": "error"`。
+- **回退策略**　外部签名方不可用、无法核实用户或外部凭证遇到 401 且无法更新时，默认使用当前账号。能重签时先用新凭证重试一次，再次遇到 401 也按此策略处理。设置 `"modelSourceFallback": "error"` 可改为直接返回 503。外部源 403 会直接返回，避免切换账号或误判登录过期。
 
 ## 4. 调用模型
 
@@ -106,7 +106,7 @@ magpie 默认只转发在 provider 卡片里**已勾选**的模型。首次登�
 
 ### 模型命名与调用示例
 
-模型标识写作 `baidu-oneapi/<网关模型 ID>`。ID 含空格时注意加引号：
+模型标识写作 `baidu-oneapi/<公开模型 ID>`。运行 `magpie models codex` 可查看 Codex 能选的 ID。ID 含空格时记得加引号。
 
 ```sh
 # 通过 magpie 启动或配置 agent 时指定模型
@@ -129,7 +129,13 @@ curl -sS "http://127.0.0.1:<端口>/v1/messages" \
 
 - **思考档位（`variants`）**：`lib/models.mjs` 已按厂商规格声明支持推理档位的模型（如 `low`、`medium`、`high`、`xhigh`、`max`），可在支持档位切换的客户端或 magpie 路由中选择。
 - **会话粘性**：通过 magpie 发起的 `/v1/messages` 请求会自动注入稳定的 `metadata.user_id`（不破坏原始 JSON 的大整数与转义），满足上游需要固定会话标识的模型（如 Claude / Fable 系列）及前缀缓存命中。
-- **协议与隐藏模型**：GPT 聊天模型走 OpenAI Responses 协议（`@ai-sdk/openai`），Claude 与其他聊天模型走 Anthropic Messages 协议（`@ai-sdk/anthropic`）。当网关返回对应基础 GPT 模型时，插件会自动带出 `gpt-6.3-astra-低风控`、`gpt-6.2-sol-低风控`、`gpt-6.2-astra-低风控`；如需添加其他网关未列出的隐藏模型，手工加入 `~/.config/magpie/providers.json` 的对应 `models` 数组后，插件在更新和刷新模型列表时也会自动保留。
+- **协议与隐藏模型**　GPT 聊天模型走 OpenAI Responses 协议（`@ai-sdk/openai`），Claude 与其他聊天模型走 Anthropic Messages 协议（`@ai-sdk/anthropic`）。网关列出对应基础 GPT 模型时，插件会补上 `gpt-6.3-astra-low-risk`、`gpt-6.2-sol-low-risk`、`gpt-6.2-astra-low-risk`。`Fable 5.2 exp` 对应网关的 `Fable 5.2 尝鲜`，与 GPT 模型是否可用无关。刷新列表时也会保留 `~/.config/magpie/providers.json` 中该供应商 `models` 数组里的手动添加项。
+
+### Codex 使用中文显示名的模型
+
+在 Codex 中选择 `baidu-oneapi/gpt-6.3-astra-low-risk`。界面仍可显示 `gpt-6.3-astra-低风控`，发给 OneAPI 的 JSON 也使用这个中文原名。Codex 会在 WebSocket 握手时把模型 ID 放进 `x-codex-routing-hint`，部分版本遇到非 ASCII 字符会反复重连，随后回退到 HTTPS。
+
+插件通过 Magpie 的 `former` 字段关联旧勾选。已经启动的 Codex 进程如果仍显示旧 ID，重新启动后再选择公开 ID。其他含中文的模型会使用百分号编码的 ID，直接复制模型列表中的完整 ID 即可。
 
 ### 生图与改图模型
 
@@ -189,6 +195,8 @@ curl -sS "http://127.0.0.1:<端口>/v1/systemone" \
 ```
 
 - 没有安装 `jq` 的环境可改用 Node.js 版 `./scripts/du-env.node`，参数与缓存文件完全通用。
+- Windows PowerShell 可执行 `node .\scripts\du-env.mjs refresh ducc`，刷新成功时无输出。可用 `MAGPIE_DUCC_PATH` 或 `MAGPIE_DUCX_PATH` 指定 `.exe` 完整路径。Windows 默认从 `%USERPROFILE%\.config\magpie` 读取宿主设置，绝对路径的 `XDG_CONFIG_HOME` 优先。
+- 两种 CLI 都在 `MAGPIE_ONEAPI_HOME` 指向的客户端主目录下缓存凭证，未设置时使用用户主目录。不同主目录的缓存相互独立。
 - 同时需要 token 和 header 时请使用 `pair` 一次性解出，避免两次命令之间恰好触发刷新导致不配对：
 
   ```sh
@@ -201,12 +209,14 @@ curl -sS "http://127.0.0.1:<端口>/v1/systemone" \
 
 ### 免客户端直取：`scripts/du-generate-auth`
 
-使用 `.env` 和 `~/.comate/login-user` 直接向鉴权服务换取凭证（约 0.2s，不落盘缓存）：
+使用 `.env` 和 `~/.comate/login-user` 直接向鉴权服务换取凭证（约 0.2s，不落盘缓存）。Windows 使用 Node.js 版本：
 
 ```sh
 bash scripts/du-generate-auth token ducc     # 输出 modelToken
 bash scripts/du-generate-auth header ducx    # 输出 comate_custom_header
 bash scripts/du-generate-auth json dupi      # 输出 {"username","modelToken","header","sessionKey"}
+# Windows
+node scripts/du-generate-auth.mjs json dupi
 ```
 
 第二个参数支持 `ducc`（默认）、`ducx`、`dush`、`dupi`。多登录态时用 `BAIDU_CC_USERNAME` 指定账号，测试环境设 `BAIDU_CC_SERVER_ENV=test`，鉴权服务返回 `426` 时用 `DU_VERSION` 覆盖客户端版本号。
@@ -227,6 +237,8 @@ bun scripts/models-diff.mjs --gateway gw.json --models-dev api.json      # 离�
 
 | 现象 / 报错 | 原因 | 解决办法 |
 | --- | --- | --- |
+| `failed to convert header to a str` 且含 `x-codex-routing-hint` | Codex 在发送 WebSocket 握手前无法序列化中文 ID | 从 `magpie models codex` 复制公开 ID，同时检查主模型和子 Agent 指定的模型 |
+| `403` 或 `response.failed` 中含 `Collaborative subagents are not allowed` | 当前分组不允许这次子 Agent 请求。流式请求的 HTTP 状态可能是 200 | 指定已获权限的模型，或联系 OneAPI 管理员核对分组权限 |
 | `403`: `is not one of the models ticked for Baidu OneAPI` | 模型未在 magpie 中勾选，请求未进入插件 | 在 magpie 的 Baidu OneAPI 模型列表中勾选该模型 |
 | `503`: `当前分组 default 下模型 … 暂无可用渠道` | 网关已配置该模型，但当前分组的渠道暂时不可用或限流 | 稍后重试或换用其他模型 |
 | `503`: `当前分组 default 下对于模型 … 无可用渠道，请检查模型名是否正确` | 当前分组未配置该模型，或模型名拼写有误 | 核对模型 ID 拼写，或切换有权限的账号/模型 |

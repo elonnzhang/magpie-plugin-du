@@ -46,6 +46,15 @@ afterEach(() => rmSync(home, { recursive: true, force: true }))
 describe.each([["JavaScript", runtime], ["Bash", shell]])("%s CLI", (_name, program) => {
   const invoke = (command, source) => run(program, command, source)
 
+  test("selecting another client home never returns the old home's cached pair", async () => {
+    setDush("first")
+    expect((await invoke("token")).stdout).toBe("token-first")
+    env.MAGPIE_ONEAPI_HOME = mkdtempSync(join(home, "other-"))
+    setDush("second")
+    expect((await invoke("token")).stdout).toBe("token-second")
+    expect(signedRuns()).toHaveLength(2)
+  })
+
   test("concurrent cold reads share one signed pair, and refresh replaces both fields", async () => {
     setDush("old")
     const [token, hdr, pair] = await Promise.all([invoke("token"), invoke("header"), invoke("pair")])

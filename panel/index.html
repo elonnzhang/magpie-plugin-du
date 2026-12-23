@@ -12,7 +12,7 @@
   <main class="root">
     <p class="intro" data-i18n-code="lead"></p>
 
-    <div class="rows">
+    <div class="rows" id="editor" inert>
       <div class="setting-row">
         <span class="row-info">
           <span class="row-title" id="fallbackLabel" data-i18n="fallbackTitle"></span>
@@ -45,7 +45,8 @@
 
     <div class="footer">
       <span id="status" class="status" role="status" aria-live="polite"></span>
-      <button type="button" class="save-btn" id="saveBtn" data-i18n="save"></button>
+      <button type="button" class="ghost-btn" id="retryBtn" data-i18n="retry" hidden></button>
+      <button type="button" class="save-btn" id="saveBtn" data-i18n="save" disabled></button>
     </div>
 
     <datalist id="modelSuggestions"></datalist>

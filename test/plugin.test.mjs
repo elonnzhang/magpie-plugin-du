@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DECISION_MODELS, IMAGE_MODELS, MODELS } from "../lib/models.mjs"
-import { MODEL_HEADER } from "../lib/model-sources.mjs"
+import { MODEL_HEADER, readSignerCreds, saveSignerCred } from "../lib/model-sources.mjs"
 import { SESSION_HEADER } from "../lib/message-session.mjs"
 import { readCookies, writeCookies } from "../lib/cookies.mjs"
 import { dayRange } from "../lib/quota.mjs"
@@ -140,7 +140,8 @@ async function plugin(options, extraInput = {}) {
 const env = {}
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneapi-plugin-test-"))
-  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
+  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "MAGPIE_ONEAPI_DATA_DIR", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
+  process.env.MAGPIE_ONEAPI_DATA_DIR = join(dir, "xdg", "magpie", "plugin", "baidu-oneapi")
   process.env.MAGPIE_DUCC_PATH = fakeDucc()
   // only ducc is faked; point ducx at nothing so sign-in doesn't run a real one
   process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx")
@@ -293,6 +294,39 @@ exit 1
   })
 })
 describe("auth.refresh", () => {
+  test("rejects a changed local identity without blocking another user's renewal", async () => {
+    const instance = await plugin()
+    await signIn(instance)
+    const auth = instance.stored.auth
+    const other = { ...auth, accountId: "other - ducc", header: JSON.stringify({ username: "other", source: "ducc" }) }
+    set("ts", minute(Date.now()))
+    await expect(instance.hooks.auth.refresh(other)).rejects.toThrow("another user")
+    expect(await instance.hooks.auth.refresh(auth)).toHaveProperty("expires")
+    expect(instance.stored.saves).toHaveLength(0)
+  })
+
+  test("each concurrent renewal checks the signing time against its own credential", async () => {
+    const instance = await plugin()
+    await signIn(instance)
+    const auth = instance.stored.auth
+    const older = { ...auth, expires: Date.now() + DAY }
+    set("ts", minute(Date.now() - 2 * 3600e3))
+    const results = await Promise.allSettled([older, auth].map((stored) => instance.hooks.auth.refresh(stored)))
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"])
+    expect(results[1].reason.message).toContain("no newer")
+  })
+
+  test("disabled routing never renews another cached signer", async () => {
+    const instance = await plugin({ modelSources: {} })
+    await signIn(instance)
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    await saveSignerCred("u\0ducx", { access: "fixture", header: JSON.stringify({ source: "ducx", username: "u" }), expires: Date.now() + 1000 })
+    set("ts", minute(Date.now()))
+    const before = runs()
+    await instance.hooks.auth.refresh(instance.stored.auth)
+    expect(runs() - before).toBe(1)
+  })
+
   test("signs the account's source anew and gives what changed; one no newer is a failure, not run again for a while", async () => {
     const p = await plugin()
     await signIn(p)
@@ -532,6 +566,21 @@ describe("auth.usage keeping the cookies the SSO re-mints", () => {
     }
     return asks
   }
+
+  test("an earlier usage request cannot replace a more recent quota sign-in", async () => {
+    await writeCookies([stale])
+    const instance = await plugin()
+    instance.stored.auth = structuredClone(account)
+    const latest = [{ ...stale, value: "recent" }]
+    process.env.MAGPIE_ONEAPI_BASE = "https://oneapi.baidu-int.com/v1"
+    globalThis.fetch = async (url) => {
+      if (url.includes("/openapi/")) return Response.json({ data: { month_quota_limit: 100 } })
+      await writeCookies(latest)
+      return Response.json({ data: { daily_model_stats: [] } }, { headers: { "set-cookie": "session=rotated; Path=/" } })
+    }
+    await instance.hooks.auth.usage(instance.getAuth)
+    expect(await readCookies()).toEqual(latest)
+  })
 
   test("keeps the new cookie in the one place, once, and the next ask needs no redirect", async () => {
     await writeCookies([stale])
@@ -890,6 +939,20 @@ describe("requests", () => {
     releaseFirst()
     expect((await r2).status).toBe(200) // r2 sees token-2 already saved and reuses it
     expect(runs() - before).toBe(1)
+  })
+
+  test("a subagent group denial reaches the caller unchanged without re-signing", async () => {
+    const instance = await plugin()
+    await signIn(instance)
+    const loader = await instance.hooks.auth.loader(instance.getAuth)
+    const reason = "Collaborative subagents are not allowed by the API key's account groups."
+    answer = () => Response.json({ error: { message: reason } }, { status: 403 })
+    const before = runs()
+    const result = await post(loader)
+    expect(result.status).toBe(403)
+    expect((await result.json()).error.message).toBe(reason)
+    expect(seen).toHaveLength(1)
+    expect(runs()).toBe(before)
   })
 
   test("a 403 that signing anew doesn't cure runs the client once, and leaves no backoff behind", async () => {
@@ -1332,6 +1395,50 @@ describe("models", () => {
     expect(got["Brand-New 1"].variants).toEqual({})
   })
 
+  test("refresh keeps a custom API mapping and links old Chinese picks to the new public IDs", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const g = await given(p)
+    const custom = { id: "custom-model", api: { id: "backend-model", npm: "@ai-sdk/google" }, limit: { context: 12345, output: 512 } }
+    g.models[custom.id] = custom
+    answer = () => Response.json({ data: [custom.id, "odd-low-risk", "gpt-6.3-astra", "Fable 5.2 尝鲜", "DeepSeek-V4-Flash-内部"] })
+    const got = await p.hooks.provider.models(g, { auth: p.stored.auth })
+    expect(got[custom.id]).toEqual(custom)
+    expect(got["odd-low-risk"].api.id).toBe("odd-low-risk")
+    expect(got["gpt-6.3-astra-low-risk"].former).toEqual(["gpt-6.3-astra-低风控"])
+    expect(got["Fable 5.2 exp"].former).toEqual(["Fable 5.2 尝鲜"])
+    const internal = Object.values(got).find((m) => m.api.id === "DeepSeek-V4-Flash-内部")
+    expect(internal.id).toMatch(/^[\x20-\x7e]+$/)
+    expect(internal.former).toEqual([internal.api.id])
+    expect(internal.name).toContain("内部")
+  })
+
+  test("an upstream ASCII ID that collides with an alias stays reachable alongside the Chinese model, scoped to the account", async () => {
+    const p = await plugin({ modelSources: {} })
+    await signIn(p)
+    const g = await given(p)
+    const ascii = "gpt-6.3-astra-low-risk"
+    const original = "gpt-6.3-astra-低风控"
+    const auth = p.stored.auth
+    const other = { ...auth, accountId: "another" }
+    for (const data of [[ascii, original], [original, ascii]]) {
+      answer = () => Response.json({ data })
+      const got = await p.hooks.provider.models(g, { auth })
+      expect(got[ascii].api.id).toBe(ascii)
+      expect(got[ascii].former).toBeUndefined()
+      const variant = Object.values(got).find((m) => m.api.id === original)
+      expect(variant.id).toMatch(/^[\x20-\x7e]+$/)
+      expect(variant.former).toEqual([original])
+      answer = () => Response.json({ data: [original] })
+      expect((await p.hooks.provider.models(g, { auth: other }))[ascii].api.id).toBe(original)
+      for (const [account, model, expected] of [[auth, ascii, ascii], [auth, variant.id, original], [other, ascii, original]]) {
+        const o = await p.hooks.auth.loader(async () => account)
+        await o.fetch(`${o.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model }) })
+        expect(JSON.parse(seen.at(-1).body).model).toBe(expected)
+      }
+    }
+  })
+
   test("the list it was given when the gateway's fails", async () => {
     const p = await plugin()
     await signIn(p)
@@ -1743,6 +1850,71 @@ describe("decision requests (/systemone)", () => {
 })
 
 describe("per-model source routing (plugin options)", () => {
+  for (const fallback of ["account", "error"]) {
+    test.each(["same minute", "second refusal", "signing failed"])(`external 401: ${fallback} fallback on %s clears only the rejected signer`, async (scenario) => {
+      process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+      const instance = await plugin({ modelSources: { "gpt-*": "generate-ducx" }, modelSourceFallback: fallback })
+      await signIn(instance)
+      if (scenario === "same minute") generated("ducx", { ts: minute(Date.now()) })
+      const loader = await instance.hooks.auth.loader(instance.getAuth)
+      answer = (_request, headers) => {
+        if (JSON.parse(headers.comate_custom_header).source === "ducc") return Response.json({ ok: true })
+        if (scenario === "second refusal") generated("ducx", { token: "next", ts: minute(Date.now()) })
+        if (scenario === "signing failed") set("fail-gen", "yes")
+        return new Response(null, { status: 401 })
+      }
+      const response = await loader.fetch(`${loader.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-test" }) })
+      expect(response.status).toBe(fallback === "error" ? 503 : 200)
+      expect(response.headers.get("x-magpie-sign-in")).not.toBe("expired")
+      const sources = seen.map((request) => JSON.parse(request.headers.comate_custom_header).source)
+      expect(sources).toEqual(["ducx", ...(scenario === "second refusal" ? ["ducx"] : []), ...(fallback === "account" ? ["ducc"] : [])])
+      expect(Object.keys(await readSignerCreds())).toEqual([])
+      expect(instance.stored.saves).toHaveLength(0)
+    })
+  }
+
+  test("an external permission denial is passed through without changing credentials or billing sources", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const instance = await plugin()
+    await signIn(instance)
+    const loader = await instance.hooks.auth.loader(instance.getAuth)
+    answer = () => Response.json({ error: { type: "permission_error", message: "Model unavailable" } }, { status: 403 })
+    const response = await loader.fetch(`${loader.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-test" }) })
+    expect(response.status).toBe(403)
+    expect(seen).toHaveLength(1)
+    expect(Object.keys(await readSignerCreds())).toEqual(["u\0ducx"])
+  })
+
+  test("an expired disk entry cannot hide a valid signed-in credential", async () => {
+    const instance = await plugin({ modelSourceFallback: "error" })
+    await signIn(instance)
+    const external = { ...instance.stored.auth, source: "ducx", signer: "ducx", header: JSON.stringify({ username: "u", source: "ducx" }) }
+    await saveSignerCred("u\0ducx", { ...external, expires: Date.now() - 1000 })
+    await instance.hooks.auth.loader(async () => external)
+    const loader = await instance.hooks.auth.loader(instance.getAuth)
+    const response = await loader.fetch(`${loader.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-test" }) })
+    expect(response.status).toBe(200)
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+  })
+
+  test("strict routing refuses both unknown identity and already expired signed credentials", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const instance = await plugin({ modelSourceFallback: "error" })
+    await signIn(instance)
+    const auth = instance.stored.auth
+    const request = async (stored) => {
+      const loader = await instance.hooks.auth.loader(async () => stored)
+      return loader.fetch(`${loader.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-test" }) })
+    }
+    const before = runs()
+    expect((await request({ ...auth, header: JSON.stringify({ source: "ducc" }) })).status).toBe(503)
+    expect(runs()).toBe(before)
+    set("ts", minute(Date.now() - 8 * DAY))
+    expect((await request(auth)).status).toBe(503)
+    expect(seen).toHaveLength(0)
+    expect(await readSignerCreds()).toEqual({})
+  })
+
   test("by default routes Claude models to ducc and GPT models to ducx, caching the secondary signer without touching the main account", async () => {
     process.env.MAGPIE_DUCX_PATH = fakeDucx()
     const p = await plugin()
@@ -1983,25 +2155,34 @@ describe("per-model source routing (plugin options)", () => {
     expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
   })
 
-  test("config and provider.models expose each mapped model's target source as its tag, route GPT to @ai-sdk/openai, and preserve user-added models from providers.json", async () => {
+  test("config and provider.models expose each mapped model's target source as its tag, route GPT to @ai-sdk/openai, use pure-ASCII IDs for non-ASCII upstream models, and preserve user-added models from providers.json", async () => {
     const p = await plugin()
     const cfg = {}
     await p.hooks.config(cfg)
-    expect(cfg.provider["baidu-oneapi"].models["Opus 5.5"].tag).toBe("ducc")
-    expect(cfg.provider["baidu-oneapi"].models["Opus 5.5"].provider).toBeUndefined()
-    expect(cfg.provider["baidu-oneapi"].models["Claude Sonnet 5.5"].tag).toBe("ducc")
-    expect(cfg.provider["baidu-oneapi"].models["Fable 5.2 尝鲜"].tag).toBe("ducc")
-    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra"].tag).toBe("ducx")
-    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra"].provider).toEqual({ npm: "@ai-sdk/openai" })
-    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra-低风控"].provider).toEqual({ npm: "@ai-sdk/openai" })
-    expect(cfg.provider["baidu-oneapi"].models["gpt-image-2"].tag).toBe("ducx")
-    expect(cfg.provider["baidu-oneapi"].models["gpt-image-2"].provider).toEqual({ npm: "@ai-sdk/openai-compatible" })
-    expect(cfg.provider["baidu-oneapi"].models["GLM-5.3"].tag).toBeUndefined()
+    const cfgModels = cfg.provider["baidu-oneapi"].models
+    for (const id of Object.keys(cfgModels)) expect(id, id).toMatch(/^[\x20-\x7e]+$/)
+    expect(cfgModels["Opus 5.5"].tag).toBe("ducc")
+    expect(cfgModels["Opus 5.5"].provider).toBeUndefined()
+    expect(cfgModels["Claude Sonnet 5.5"].tag).toBe("ducc")
+    expect(cfgModels["Fable 5.2 exp"]).toMatchObject({ id: "Fable 5.2 尝鲜", name: "Claude Fable 5.2 尝鲜", tag: "ducc" })
+    expect(cfgModels["Fable 5.2 尝鲜"]).toBeUndefined()
+    expect(cfgModels["gpt-6.3-astra"].tag).toBe("ducx")
+    expect(cfgModels["gpt-6.3-astra"].provider).toEqual({ npm: "@ai-sdk/openai" })
+    expect(cfgModels["gpt-6.3-astra-low-risk"]).toMatchObject({
+      id: "gpt-6.3-astra-低风控",
+      name: "gpt-6.3-astra-低风控",
+      tag: "ducx",
+      provider: { npm: "@ai-sdk/openai" },
+    })
+    expect(cfgModels["gpt-6.3-astra-低风控"]).toBeUndefined()
+    expect(cfgModels["gpt-image-2"].tag).toBe("ducx")
+    expect(cfgModels["gpt-image-2"].provider).toEqual({ npm: "@ai-sdk/openai-compatible" })
+    expect(cfgModels["GLM-5.3"].tag).toBeUndefined()
 
     mkdirSync(join(dir, "xdg", "magpie"), { recursive: true })
     writeFileSync(
       join(dir, "xdg", "magpie", "providers.json"),
-      JSON.stringify({ providers: [{ id: "baidu-oneapi", models: ["Opus 5.5", "gpt-6.4-secret", "custom-hidden-1"] }] }),
+      JSON.stringify({ providers: [{ id: "baidu-oneapi", models: ["Opus 5.5", "gpt-6.3-astra-低风控", "gpt-6.2-astra-低风控", "gpt-6.4-secret", "custom-hidden-1"] }] }),
     )
 
     await signIn(p)
@@ -2009,19 +2190,90 @@ describe("per-model source routing (plugin options)", () => {
     const provider = {
       id: "baidu-oneapi",
       models: Object.fromEntries(
-        Object.entries(c.models).map(([id, m]) => [id, { id, providerID: "baidu-oneapi", name: m.name, api: { id, url: c.api, npm: m.provider?.npm ?? c.npm }, limit: m.limit }]),
+        Object.entries(c.models).map(([id, m]) => [id, { id, providerID: "baidu-oneapi", name: m.name, api: { id: m.id ?? id, url: c.api, npm: m.provider?.npm ?? c.npm }, limit: m.limit }]),
       ),
     }
-    answer = () => Response.json({ data: [{ id: "Opus 5.5" }, { id: "gpt-6.3-astra" }, { id: "GLM-5.3" }] })
+    answer = () => Response.json({ data: [{ id: "Opus 5.5" }, { id: "Fable 5.2 尝鲜" }, { id: "gpt-6.3-astra" }, { id: "GLM-5.3" }] })
     const got = await p.hooks.provider.models(provider, { auth: p.stored.auth })
-    expect(got["Opus 5.5"]).toMatchObject({ tag: "ducc", api: { npm: "@ai-sdk/anthropic" } })
-    expect(got["gpt-6.3-astra"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
-    expect(got["gpt-6.3-astra-低风控"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
+    for (const id of Object.keys(got)) expect(id, id).toMatch(/^[\x20-\x7e]+$/)
+    expect(got["Opus 5.5"]).toMatchObject({ tag: "ducc", api: { id: "Opus 5.5", npm: "@ai-sdk/anthropic" } })
+    expect(got["Fable 5.2 exp"]).toMatchObject({ id: "Fable 5.2 exp", name: "Claude Fable 5.2 尝鲜", tag: "ducc", api: { id: "Fable 5.2 尝鲜", npm: "@ai-sdk/anthropic" } })
+    expect(got["Fable 5.2 尝鲜"]).toBeUndefined()
+    expect(got["gpt-6.3-astra"]).toMatchObject({ tag: "ducx", api: { id: "gpt-6.3-astra", npm: "@ai-sdk/openai" } })
+    expect(got["gpt-6.3-astra-low-risk"]).toMatchObject({
+      id: "gpt-6.3-astra-low-risk",
+      name: "gpt-6.3-astra-低风控",
+      tag: "ducx",
+      api: { id: "gpt-6.3-astra-低风控", npm: "@ai-sdk/openai" },
+    })
+    expect(got["gpt-6.3-astra-低风控"]).toBeUndefined()
+    expect(got["gpt-6.2-astra-low-risk"]).toMatchObject({
+      id: "gpt-6.2-astra-low-risk",
+      name: "gpt-6.2-astra-低风控",
+      tag: "ducx",
+      api: { id: "gpt-6.2-astra-低风控", npm: "@ai-sdk/openai" },
+    })
+    expect(got["gpt-6.2-astra-低风控"]).toBeUndefined()
     expect(got["gpt-6.4-secret"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
     expect(got["custom-hidden-1"]).toMatchObject({ api: { npm: "@ai-sdk/anthropic" } })
     expect(got["custom-hidden-1"].tag).toBeUndefined()
     expect(got["GLM-5.3"].tag).toBeUndefined()
     expect(got["GLM-5.3"].api.npm).toBe("@ai-sdk/anthropic")
+  })
+
+  test("send() rewrites ASCII model aliases in request bodies back to upstream Chinese IDs and routes them to the configured source", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const p = await plugin()
+    await signIn(p, "ducc")
+    const o = await p.hooks.auth.loader(p.getAuth)
+
+    const gptBody = JSON.stringify({ model: "gpt-6.3-astra-low-risk", input: "hi" })
+    const res1 = await o.fetch(`${o.baseURL}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(gptBody)) },
+      body: gptBody,
+    })
+    expect(res1.status).toBe(200)
+    expect(JSON.parse(seen[0].body)).toEqual({ model: "gpt-6.3-astra-低风控", input: "hi" })
+    expect(seen[0].headers["x-api-key"]).toBe("token-x")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+
+    const fableBody = JSON.stringify({ model: "Fable 5.2 exp", max_tokens: 8 })
+    const res2 = await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(fableBody)) },
+      body: fableBody,
+    })
+    expect(res2.status).toBe(200)
+    const sent2 = JSON.parse(seen[1].body)
+    expect(sent2.model).toBe("Fable 5.2 尝鲜")
+    expect(sent2.metadata?.user_id).toBeString()
+    expect(seen[1].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
+  })
+
+  test("a 401 retries the same translated model and a streamed subagent denial reaches the caller intact", async () => {
+    const p = await plugin({ modelSources: {} })
+    await signIn(p)
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const model = "gpt-6.3-astra-low-risk"
+    const body = JSON.stringify({ model, input: "hi", stream: true })
+    const headers = { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-openai-subagent": "collab_spawn", "x-codex-routing-hint": `model=baidu-oneapi/${model}` }
+    await p.hooks["chat.headers"]({ model: { id: model, providerID: "baidu-oneapi" } }, { headers })
+    const failure = 'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"message":"Collaborative subagents are not allowed"}}}\n\n'
+    set("ts", minute(Date.now()))
+    set("token", "token-2")
+    answer = () => seen.length === 1 ? new Response(null, { status: 401 }) : new Response(failure, { headers: { "content-type": "text/event-stream" } })
+    const res = await o.fetch(`${o.baseURL}/responses`, { method: "POST", headers, body })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe(failure)
+    expect(seen).toHaveLength(2)
+    for (const req of seen) {
+      expect(req.body).toBe(body.replace("low-risk", "低风控"))
+      expect(req.headers["content-length"]).toBe(String(Buffer.byteLength(req.body)))
+      expect(req.headers[MODEL_HEADER]).toBeUndefined()
+      expect(req.headers["x-openai-subagent"]).toBe("collab_spawn")
+    }
   })
 
   test("an expired account renewed before sending still renews again on 401 instead of resending the rejected credential", async () => {

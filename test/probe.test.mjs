@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { findClient, probe, QUICK } from "../lib/probe.mjs"
+import { configDir } from "../lib/paths.mjs"
 
 const dirs = []
 const temp = () => {
@@ -41,6 +42,23 @@ const env = (extra) => ({ PATH: [temp(), "/usr/bin", "/bin"].join(delimiter), HO
 const binOf = (e) => e.PATH.split(delimiter)[0]
 
 describe("findClient", () => {
+  test("Windows uses the Magpie profile and finds one .exe suffix in Path, explicit and default locations", async () => {
+    const profile = temp()
+    const bin = join(profile, "program files")
+    mkdirSync(bin)
+    const named = join(bin, "ducc.exe")
+    writeFileSync(named, "", { mode: 0o700 })
+    const windows = { USERPROFILE: profile, HOME: temp(), APPDATA: temp(), Path: `;"${bin}"` }
+    expect(configDir(windows, "win32")).toBe(join(profile, ".config", "magpie"))
+    expect(configDir({ ...windows, XDG_CONFIG_HOME: bin }, "win32")).toBe(join(bin, "magpie"))
+    expect(await findClient("ducc", windows, "win32")).toBe(named)
+    expect(await findClient("ducc", { ...windows, MAGPIE_DUCC_PATH: named }, "win32")).toBe(named)
+    const installed = join(profile, ".comate", "baidu-cc", "bin", "ducc.exe")
+    mkdirSync(dirname(installed), { recursive: true })
+    writeFileSync(installed, "", { mode: 0o700 })
+    expect(await findClient("ducc", { ...windows, Path: "" }, "win32")).toBe(installed)
+  })
+
   test("its env path, else PATH, else where Comate installs it", async () => {
     const e = env()
     const home = join(e.HOME, ".comate", ".baidu-cx", "baidu-cx", "bin", "ducx")

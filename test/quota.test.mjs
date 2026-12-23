@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BROWSERS, captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, findBrowser, quotaLeft, shapeQuota } from "../lib/quota.mjs"
+import { BROWSERS, captureCookies, dayRange, fetchMonthQuota, fetchQuota, fetchUsageStats, findBrowser, oneAPIJar, quotaLeft, shapeQuota } from "../lib/quota.mjs"
 
 // a stand-in panel: records what it was asked, answers as the test says
 const seen = []
@@ -148,6 +148,11 @@ describe("shapeQuota with the usage statistics", () => {
   })
   const range = dayRange(Date.parse("2026-10-11T03:00:00Z"))
   const quota = { username: "u", monthly_quota_limit: 9000, monthly_used_quota: 4 }
+  test("numeric strings add up on every usage line, including clients", () => {
+    const entry = { day: range.today, source: "ducc", quota: "250000", prompt_tokens: "10", completion_tokens: "2", cache_read_tokens: "Infinity" }
+    const result = shapeQuota(quota, { range, stats: { daily_model_stats: [entry, entry] } })
+    expect(result.windows.filter((item) => item.aside && item.name).map((item) => item.display)).toEqual(Array(3).fill("¥2.00 · 24 tokens"))
+  })
   const stats = {
     daily_model_stats: [
       row("2026-10-11", "claude-opus-5-5", 2, 1000, 500, 200, 300),
@@ -275,6 +280,28 @@ describe("cookies across the SSO's hosts", () => {
     await fetchQuota(jar, { env: panel })
     expect(asks[0].cookie).toBe("UUAP_P_TOKEN=t; session=s")
     expect(asks[1]).toMatchObject({ url: "https://evilbaidu-int.com/x", cookie: undefined })
+  })
+
+  test("preserves browser cookie scope, rejects HTTPS downgrade and drops expired cookies", async () => {
+    const cookies = oneAPIJar([...jar.map((item) => ({ ...item, secure: true })), { ...jar[1], name: "old", expires: 1 }], "oneapi.baidu-int.com")
+    expect(cookies).toHaveLength(2)
+    expect(cookies.every((item) => item.secure)).toBe(true)
+    const asks = serve((url) => url.pathname === "/hop" ? ok() : redirect("https://sub.oneapi.baidu-int.com/hop", "exact=1; Secure; Path=/", "shared=2; Domain=oneapi.baidu-int.com; Path=/; Max-Age=600"))
+    let grown
+    await fetchQuota(cookies, { env: panel, onJar: (next) => (grown = next) })
+    expect(asks[1].cookie).toBe("UUAP_P_TOKEN=t; shared=2")
+    expect(grown.find((cookie) => cookie.name === "shared").expires).toBeGreaterThan(Date.now() / 1000)
+    expect(grown.find((cookie) => cookie.name === "exact").secure).toBe(true)
+    const downgrade = serve(() => redirect("http://oneapi.baidu-int.com/refresh"))
+    await expect(fetchQuota(cookies, { env: panel })).rejects.toThrow("redirect")
+    expect(downgrade).toHaveLength(1)
+  })
+
+  test("business auth errors with non-null data still expire the quota session", async () => {
+    for (const data of [{}, []]) {
+      serve(() => Response.json({ code: 401, data }))
+      await expect(fetchQuota(jar, { env: panel })).rejects.toMatchObject({ expired: true })
+    }
   })
 
   test("sends a cookie only to the hosts its domain covers", async () => {

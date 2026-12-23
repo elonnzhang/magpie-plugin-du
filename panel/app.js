@@ -50,8 +50,9 @@ const MODEL_SUGGESTIONS = [
   "gpt-image-*",
   "Opus 5.5",
   "Claude Sonnet 5.5",
-  "Fable 5.2 尝鲜",
+  "Fable 5.2 exp",
   "gpt-6.3-astra",
+  "gpt-6.3-astra-low-risk",
   "gpt-6.2-sol",
   "DeepSeek-V4.1-Flash",
   "GLM-5.4",
@@ -83,6 +84,8 @@ const STRINGS = {
     emptyPattern: "Fill in or remove empty model patterns before saving.",
     duplicatePattern: "Duplicate pattern",
     failed: "Save failed",
+    loadFailed: "Could not read the plugin options. Your saved rules are unchanged.",
+    retry: "Retry",
   },
   zh: {
     lead: "按模型 ID 或通配符（`*`）为 Baidu OneAPI 指定计费 `source`。默认 Claude 系列（`Claude*`、`Opus*`、`Fable*`）走 `ducc`，GPT 系列（`gpt-*`）走 `ducx`，DeepSeek 系列（`deepseek-*`）走 `dush`；未命中的模型沿用当前账号计费源。",
@@ -107,6 +110,8 @@ const STRINGS = {
     emptyPattern: "请填写或删除空白的模型匹配规则后再保存。",
     duplicatePattern: "存在重复的匹配规则",
     failed: "保存失败",
+    loadFailed: "无法读取插件选项，已保留原有配置。",
+    retry: "重试",
   },
   "zh-TW": {
     lead: "依模型 ID 或萬用字元（`*`）為 Baidu OneAPI 指定計費 `source`。預設 Claude 系列（`Claude*`、`Opus*`、`Fable*`）走 `ducc`，GPT 系列（`gpt-*`）走 `ducx`，DeepSeek 系列（`deepseek-*`）走 `dush`；未命中的模型沿用目前帳號計費源。",
@@ -131,6 +136,8 @@ const STRINGS = {
     emptyPattern: "請填寫或刪除空白的模型規則後再儲存。",
     duplicatePattern: "存在重複的比對規則",
     failed: "儲存失敗",
+    loadFailed: "無法讀取外掛選項，已保留原有設定。",
+    retry: "重試",
   },
 }
 
@@ -175,6 +182,9 @@ function renderStatus() {
   } else if (statusState === "saved") {
     el.className = "status ok"
     el.textContent = dict.saved
+  } else if (statusState === "loadFailed") {
+    el.className = "status err"
+    el.textContent = dict.loadFailed
   } else if (statusState === "failed") {
     el.className = "status err"
     el.textContent = lastError || dict.failed
@@ -318,20 +328,16 @@ function updateDirtyState() {
 
 function fillForm(opts) {
   const raw = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {}
-  const { modelSources: _ms, modelSourceFallback: _fb, ...rest } = raw
+  const { modelSources, modelSourceRules, modelSourceFallback, ...rest } = raw
   extraOptions = rest
-
-  const sourceMap =
-    raw.modelSources && typeof raw.modelSources === "object" && !Array.isArray(raw.modelSources)
-      ? raw.modelSources
-      : DEFAULT_MODEL_SOURCES
-
-  setFallback(raw.modelSourceFallback === "error" ? "error" : "account")
+  const rules = modelSourceRules ?? modelSources ?? DEFAULT_MODEL_SOURCES
+  const sourceMap = Array.isArray(rules) ? rules.map((rule) => [rule?.pattern, rule?.source]) : Object.entries(rules)
+  setFallback(modelSourceFallback)
 
   const list = document.getElementById("rulesList")
   list.textContent = ""
-  for (const [pattern, source] of Object.entries(sourceMap)) {
-    const key = String(pattern).trim()
+  for (const [pattern, source] of sourceMap) {
+    const key = typeof pattern === "string" ? pattern.trim() : ""
     if (!key) continue
     const val = typeof source === "string" && VALID_SOURCES.has(source.trim()) ? source.trim() : ""
     list.appendChild(createRuleRow(key, val))
@@ -344,9 +350,8 @@ function fillForm(opts) {
 function buildPayload() {
   const dict = STRINGS[langKey] || STRINGS.en
   const rows = readRows()
-  const modelSources = {}
   const seen = new Set()
-  for (const { pattern, source, input } of rows) {
+  for (const { pattern, input } of rows) {
     if (!pattern) {
       input.classList.add("is-invalid")
       input.focus()
@@ -359,9 +364,8 @@ function buildPayload() {
       return { error: `${dict.duplicatePattern}: ${pattern}` }
     }
     seen.add(lower)
-    modelSources[pattern] = source
   }
-  const payload = { ...extraOptions, modelSources }
+  const payload = { ...extraOptions, modelSourceRules: rows.map(({ pattern, source }) => ({ pattern, source: source || null })) }
   if (currentFallback === "error") payload.modelSourceFallback = "error"
   return { payload }
 }
@@ -374,16 +378,31 @@ function buildPayload() {
     datalist.appendChild(opt)
   }
 
-  const theme = await window.magpie?.ready
-  applyTheme(theme)
-  window.magpie?.onTheme?.(applyTheme)
-
-  try {
-    const current = await window.magpie?.options?.get?.()
-    fillForm(current)
-  } catch {
-    fillForm(null)
+  const saveBtn = document.getElementById("saveBtn")
+  const retryBtn = document.getElementById("retryBtn")
+  const editor = document.getElementById("editor")
+  const load = async () => {
+    saveBtn.disabled = true
+    editor.inert = true
+    retryBtn.hidden = true
+    try {
+      applyTheme(await window.magpie?.ready)
+      const current = await window.magpie.options.get()
+      if (!current || typeof current !== "object" || Array.isArray(current) || typeof window.magpie.options.set !== "function") throw new Error()
+      fillForm(current)
+      statusState = "idle"
+      editor.inert = false
+      saveBtn.disabled = false
+    } catch {
+      statusState = "loadFailed"
+      retryBtn.hidden = false
+    }
+    renderStatus()
   }
+  applyTheme({ lang: document.documentElement.lang })
+  window.magpie?.onTheme?.(applyTheme)
+  retryBtn.addEventListener("click", load)
+  await load()
 
   const segBtns = [...document.querySelectorAll("#fallbackSeg button")]
   for (const btn of segBtns) {
@@ -422,8 +441,8 @@ function buildPayload() {
     updateDirtyState()
   })
 
-  const saveBtn = document.getElementById("saveBtn")
   const save = async () => {
+    if (saveBtn.disabled || editor.inert) return
     const { payload, error } = buildPayload()
     if (error) {
       statusState = "failed"
@@ -432,12 +451,18 @@ function buildPayload() {
       return
     }
     saveBtn.disabled = true
+    const submitted = snapshot()
     statusState = "saving"
     renderStatus()
     try {
-      const saved = await window.magpie?.options?.set?.(payload)
-      fillForm(saved ?? payload)
-      statusState = "saved"
+      const saved = await window.magpie.options.set(payload)
+      if (snapshot() === submitted) {
+        fillForm(saved ?? payload)
+        statusState = "saved"
+      } else {
+        baselineSnapshot = submitted
+        updateDirtyState()
+      }
       renderStatus()
     } catch (err) {
       const dict = STRINGS[langKey] || STRINGS.en

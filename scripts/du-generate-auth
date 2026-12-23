@@ -139,7 +139,7 @@ branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 [ "$branch" = HEAD ] && branch=""
 commit_id="$(git rev-parse HEAD 2>/dev/null || true)"
 
-header="$(jq -cn \
+header="$(printf '%s' "$signature" | jq -Rsc \
   --arg agent "$agent" \
   --arg username "$username" \
   --arg repo "$repo" \
@@ -149,8 +149,7 @@ header="$(jq -cn \
   --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" \
   --arg sig_version "$sig_version" \
   --arg timestamp "$timestamp" \
-  --arg signature "$signature" \
-  '{
+  '. as $signature | {
     agentId: ($agent + ":user:" + $username),
     username: $username,
     repo: $repo,
@@ -168,9 +167,8 @@ case "${1:-}" in
   token)  printf '%s\n' "$model_token" ;;
   header) printf '%s\n' "$header" ;;
   json)
-    jq -cn --arg username "$username" --arg modelToken "$model_token" \
-      --arg header "$header" --arg sessionKey "$session_key" \
-      '{username: $username, modelToken: $modelToken, header: $header, sessionKey: $sessionKey}'
+    printf '%s\n' "$model_token" "$header" "$session_key" | jq -Rsc --arg username "$username" \
+      'split("\n") | {username: $username, modelToken: .[0], header: .[1], sessionKey: .[2]}'
     ;;
   *) usage ;;
 esac

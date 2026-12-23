@@ -16,14 +16,14 @@ case "$source_name" in
 esac
 
 die() { printf 'du-env: %s\n' "$1" >&2; exit 1; }
-cache_dir="$HOME/.cache/du-env"
+cache_dir="${MAGPIE_ONEAPI_HOME:-$HOME}/.cache/du-env"
 cache="$cache_dir/credentials.$source_name.json"
 if [ "$#" -le 2 ]; then
   mkdir -p "$cache_dir"
   case "$(uname -s)" in
     Darwin) exec lockf -k -t 130 "$cache.lock" /bin/bash "$0" "$command_name" "$source_name" --locked ;;
     Linux) exec flock -x -o -w 130 "$cache.lock" /bin/bash "$0" "$command_name" "$source_name" --locked ;;
-    *) die 'requires macOS or Linux' ;;
+    *) die 'use node scripts/du-env.mjs on Windows' ;;
   esac
 fi
 [ "$#" -eq 3 ] && [ "$3" = --locked ] || die "$usage"
@@ -155,7 +155,7 @@ sign_pair() {
     dush)
       if command -v dush >/dev/null; then capture bootstrap dush bootstrap; return; fi
       path="$HOME/.comate/.dush/plugin/node_modules/@baidu/dush/bin/dush.js"
-      [ -f "$path" ] && command -v node >/dev/null || die 'dush is not installed'
+      if [ ! -f "$path" ] || ! command -v node >/dev/null; then die 'dush is not installed'; fi
       capture bootstrap node "$path" bootstrap
       return ;;
     ducc)
