@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
+import { DEFAULT_MODEL_SOURCES } from "../lib/model-sources.mjs"
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const read = (path) => readFileSync(join(ROOT, path), "utf8")
@@ -64,6 +65,39 @@ describe("the package", () => {
       expect(pkg.magpie.summary[lang], lang).not.toContain("\n")
       expect(Buffer.byteLength(pkg.magpie.summary[lang]), lang).toBeLessThanOrEqual(300)
     }
+    expect(pkg.magpie.options?.modelSources).toEqual(DEFAULT_MODEL_SOURCES)
+    expect(pkg.magpie.panels).toEqual([
+      {
+        slot: "settings",
+        file: "panel/index.html",
+        title: "Baidu OneAPI · Model Sources",
+        titles: {
+          zh: "Baidu OneAPI · 模型计费源",
+          "zh-TW": "Baidu OneAPI · 模型計費源",
+        },
+      },
+    ])
+    for (const panel of pkg.magpie.panels) {
+      expect(existsSync(join(ROOT, panel.file)), panel.file).toBe(true)
+      expect(pkg.files.some((e) => panel.file === e || panel.file.startsWith(`${e}/`)), panel.file).toBe(true)
+    }
+  })
+
+  test("keeps panel/app.js defaults and selectable sources in sync with the plugin", async () => {
+    const app = read("panel/app.js")
+    const defaultsMatch = /const DEFAULT_MODEL_SOURCES = (\{[\s\S]*?\n\})/.exec(app)
+    const groupsMatch = /const SOURCE_GROUPS = (\[[\s\S]*?\n\])/.exec(app)
+    expect(defaultsMatch).not.toBeNull()
+    expect(groupsMatch).not.toBeNull()
+    const panelDefaults = Function(`return (${defaultsMatch[1]})`)()
+    const panelGroups = Function(`return (${groupsMatch[1]})`)()
+    expect(panelDefaults).toEqual(DEFAULT_MODEL_SOURCES)
+
+    const { BaiduOneAPIPlugin } = await import("../index.mjs?repo-panel-sync")
+    const hooks = await BaiduOneAPIPlugin({ client: { auth: { set: async () => {} } } })
+    const billable = hooks.auth.methods[0].prompts[0].options.map((o) => o.value).filter((v) => v !== "__quota__")
+    const panelSources = panelGroups.flatMap((g) => g.items.map((i) => i.value))
+    expect(panelSources).toEqual(billable)
   })
 })
 

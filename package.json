@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-du",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Baidu OneAPI (oneapi-comate) for magpie: the token and comate_custom_header from ducc or ducx, renewed before the header's run out",
   "type": "module",
@@ -22,7 +22,27 @@
     "summary": {
       "en": "Baidu OneAPI provider for magpie: credentials from ducc or ducx with automatic renewal and quota usage.",
       "zh": "Baidu OneAPI 的 magpie 供应商插件：使用 ducc 或 ducx 凭证并自动续期，支持多计费源与额度查询。"
-    }
+    },
+    "options": {
+      "modelSources": {
+        "Claude*": "ducc",
+        "Opus*": "ducc",
+        "Fable*": "ducc",
+        "gpt-*": "ducx",
+        "deepseek-*": "dush"
+      }
+    },
+    "panels": [
+      {
+        "slot": "settings",
+        "file": "panel/index.html",
+        "title": "Baidu OneAPI · Model Sources",
+        "titles": {
+          "zh": "Baidu OneAPI · 模型计费源",
+          "zh-TW": "Baidu OneAPI · 模型計費源"
+        }
+      }
+    ]
   },
   "keywords": [
     "elonnzhang",
@@ -35,6 +55,7 @@
   "files": [
     "index.mjs",
     "lib",
+    "panel",
     "scripts/du-env",
     "scripts/du-env.node",
     "scripts/du-env.mjs",

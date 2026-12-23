@@ -81,6 +81,9 @@ test("what the plugin logs, through sign-in, requests, a 401, renewal and usage,
     writeFileSync(join(dir, "ts"), minute(Date.now()))
     const o = await hooks.auth.loader(getAuth)
     expect((await o.fetch(`${o.baseURL}/messages`, { method: "POST", body: "{}" })).status).toBe(200)
+    // Exercise cross-source routing (dush) and external-signer fallback warning (gpt -> ducx unavailable)
+    expect((await o.fetch(`${o.baseURL}/messages`, { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4.1-Flash" }) })).status).toBe(200)
+    expect((await o.fetch(`${o.baseURL}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-6.3-astra" }) })).status).toBe(200)
     await hooks.auth.refresh({ ...auth, expires: Date.now() - 1 }).catch(() => {})
     await hooks.auth.usage(getAuth)
   } finally {

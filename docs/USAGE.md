@@ -76,6 +76,28 @@ magpie plugin login baidu-oneapi
 - **轮换与固定首选**：登录多个计费源后，magpie 会在可用账号间调度，某个账号限流或失效时自动切到下一个。想固定走某一个源时，在 magpie 中将该账号设为「首选」，或停用其余账号。
 - **自动续期与重签**：`comate_custom_header` 有效期为 7 天，插件从第 6 天起通过 `auth.refresh` 在后台自动重签；请求遇到网关返回 `401` 或 `403`（且当前凭证不是同一分钟内刚签出的）时，也会自动重签并重试一次。账号之间不共享也不借用彼此的凭证。
 
+### 按模型设置计费源（插件选项）
+
+插件默认按模型族自动路由计费源：**Claude 系列（`Claude*`、`Opus*`、`Fable*`）走 `ducc`，GPT 系列（`gpt-*`）走 `ducx`，DeepSeek 系列（`deepseek-*`）走 `dush`**，未命中的模型沿用当前账号自身的计费源。命中规则的模型会在模型列表旁显示对应的 `source` 标签。
+
+在 magpie 的 **设置 → 插件** 中找到 **Baidu OneAPI · 模型计费源** 卡片即可直接增删模型与计费源规则（也可以在顶部 **插件** 页点击 **Options** 编辑 JSON，或在终端运行 `magpie plugin options magpie-plugin-du '<json>'`）：
+
+```json
+{
+  "modelSources": {
+    "Claude*": "ducc",
+    "Opus*": "ducc",
+    "Fable*": "ducc",
+    "gpt-*": "ducx",
+    "deepseek-*": "dush"
+  }
+}
+```
+
+- **匹配规则**：精确模型 ID 优先于通配符 `*`（不区分大小写）；通配符按声明顺序匹配。将某模型的值设为 `""` 或 `null` 可跳过后续通配符直接走当前账号；将 `modelSources` 设为 `{}` 可关闭全部默认规则。
+- **跨源签名与缓存**：映射到可借用源（`dush`、`duoc`、`dupi`、`ai-worker`、`ai-search`、`ai-chat-box`、`hermes`）时直接复用当前账号签名仅改写 `source`；映射到另一个强校验源（如当前登录的是 `ducc`，而模型指定了 `ducx`）时，插件会自动调用对应客户端（或 `generate-*` 账号下的 `generate-ducx`）签发真实凭证并缓存到 `~/.config/magpie/plugin/baidu-oneapi/signer-creds.json`（权限 `0600`），避免产生 `*-untrusted` 记录。
+- **回退策略**：当目标强校验源在本机不可用（例如未安装 `ducx`）时，默认回退到当前账号原计费源发出请求并记录告警；若希望签发失败时直接报错阻止，可在选项中追加 `"modelSourceFallback": "error"`。
+
 ## 4. 调用模型
 
 ### 勾选可用模型
@@ -107,13 +129,7 @@ curl -sS "http://127.0.0.1:<端口>/v1/messages" \
 
 - **思考档位（`variants`）**：`lib/models.mjs` 已按厂商规格声明支持推理档位的模型（如 `low`、`medium`、`high`、`xhigh`、`max`），可在支持档位切换的客户端或 magpie 路由中选择。
 - **会话粘性**：通过 magpie 发起的 `/v1/messages` 请求会自动注入稳定的 `metadata.user_id`（不破坏原始 JSON 的大整数与转义），满足上游需要固定会话标识的模型（如 Claude / Fable 系列）及前缀缓存命中。
-
-对于一些隐藏模型，需要手动加入
- -  gpt-6.3-astra-低风控
- -  gpt-6.2-astra-低风控
- -  gpt-6.2-sol-低风控
-
-`~/.config/magpie/providers.json#providers["baidu-oneapi"].models[]`
+- **协议与隐藏模型**：GPT 聊天模型走 OpenAI Responses 协议（`@ai-sdk/openai`），Claude 与其他聊天模型走 Anthropic Messages 协议（`@ai-sdk/anthropic`）。当网关返回对应基础 GPT 模型时，插件会自动带出 `gpt-6.3-astra-低风控`、`gpt-6.2-sol-低风控`、`gpt-6.2-astra-低风控`；如需添加其他网关未列出的隐藏模型，手工加入 `~/.config/magpie/providers.json` 的对应 `models` 数组后，插件在更新和刷新模型列表时也会自动保留。
 
 ### 生图与改图模型
 

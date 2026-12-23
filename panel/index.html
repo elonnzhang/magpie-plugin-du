@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baidu OneAPI · Model Sources</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="root">
+    <p class="intro" data-i18n-code="lead"></p>
+
+    <div class="rows">
+      <div class="setting-row">
+        <span class="row-info">
+          <span class="row-title" id="fallbackLabel" data-i18n="fallbackTitle"></span>
+          <span class="row-desc" data-i18n-code="fallbackDesc"></span>
+        </span>
+        <span class="row-control">
+          <div class="seg" role="radiogroup" aria-labelledby="fallbackLabel" id="fallbackSeg">
+            <button type="button" role="radio" data-value="account" aria-checked="true" data-i18n="fallbackAccount"></button>
+            <button type="button" role="radio" data-value="error" aria-checked="false" data-i18n="fallbackError"></button>
+          </div>
+        </span>
+      </div>
+
+      <section class="rules-section" aria-labelledby="rulesHeading">
+        <div class="rules-head">
+          <div class="row-info">
+            <span class="row-title" id="rulesHeading" data-i18n="rulesTitle"></span>
+            <span class="row-desc" data-i18n-code="rulesDesc"></span>
+          </div>
+          <div class="rules-actions">
+            <button type="button" class="ghost-btn" id="resetBtn" data-i18n="reset"></button>
+            <button type="button" class="ghost-btn" id="addBtn" data-i18n="addRule"></button>
+          </div>
+        </div>
+
+        <div class="rules-list" id="rulesList"></div>
+        <p class="empty-note" id="emptyNote" hidden data-i18n="emptyRules"></p>
+      </section>
+    </div>
+
+    <div class="footer">
+      <span id="status" class="status" role="status" aria-live="polite"></span>
+      <button type="button" class="save-btn" id="saveBtn" data-i18n="save"></button>
+    </div>
+
+    <datalist id="modelSuggestions"></datalist>
+  </main>
+</body>
+</html>

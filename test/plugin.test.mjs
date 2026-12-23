@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DECISION_MODELS, IMAGE_MODELS, MODELS } from "../lib/models.mjs"
+import { MODEL_HEADER } from "../lib/model-sources.mjs"
 import { SESSION_HEADER } from "../lib/message-session.mjs"
 import { readCookies, writeCookies } from "../lib/cookies.mjs"
 import { dayRange } from "../lib/quota.mjs"
@@ -130,11 +131,11 @@ afterAll(() => server.stop(true))
 let n = 0
 // each test its own copy of the plugin: what it remembers (a failed run's
 // backoff) doesn't reach the next
-async function plugin() {
+async function plugin(options, extraInput = {}) {
   const { BaiduOneAPIPlugin } = await import(`../index.mjs?copy=${++n}`)
   const stored = { auth: undefined, saves: [] }
   const client = { auth: { set: async ({ path, body }) => (stored.saves.push({ path, body }), (stored.auth = body)) } }
-  return { hooks: await BaiduOneAPIPlugin({ client }), stored, getAuth: async () => stored.auth }
+  return { hooks: await BaiduOneAPIPlugin({ client, ...extraInput }, options), stored, getAuth: async () => stored.auth }
 }
 const env = {}
 beforeEach(() => {
@@ -1738,5 +1739,362 @@ describe("decision requests (/systemone)", () => {
     expect(seen[1].headers["x-oneapi-session-id"]).toBe("sess-decide-1")
     expect(seen[1].headers[SESSION_HEADER]).toBeUndefined()
     expect(seen[1].headers["x-api-key"]).toBe("token-2")
+  })
+})
+
+describe("per-model source routing (plugin options)", () => {
+  test("by default routes Claude models to ducc and GPT models to ducx, caching the secondary signer without touching the main account", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const p = await plugin()
+    await signIn(p, "ducc")
+    const mainBefore = { ...p.stored.auth }
+    const o = await p.hooks.auth.loader(p.getAuth)
+
+    // Claude / Opus / Fable stay on ducc
+    await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "Claude Sonnet 5.5", max_tokens: 8 }),
+    })
+    expect(seen[0].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducc")
+    expect(seen[0].headers["user-agent"]).toStartWith("claude-cli/")
+
+    // GPT automatically signs with ducx, carries ducx's token/header/UA, and reuses the cached credentials on the next GPT call
+    const runsBefore = runs()
+    await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra", max_tokens: 8 }),
+    })
+    expect(runs()).toBe(runsBefore + 1)
+    expect(seen[1].headers["x-api-key"]).toBe("token-x")
+    expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[1].headers["user-agent"]).toStartWith("codex_exec/")
+
+    await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.2-sol", max_tokens: 8 }),
+    })
+    expect(runs()).toBe(runsBefore + 1)
+    expect(seen[2].headers["x-api-key"]).toBe("token-x")
+    expect(JSON.parse(seen[2].headers.comate_custom_header).source).toBe("ducx")
+
+    // DeepSeek borrows dush on top of ducc's signature, and other unmatched models keep the account's own source
+    await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "DeepSeek-V4.1-Flash", max_tokens: 8 }),
+    })
+    expect(seen[3].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[3].headers.comate_custom_header).source).toBe("dush")
+
+    await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "GLM-5.3", max_tokens: 8 }),
+    })
+    expect(seen[4].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[4].headers.comate_custom_header).source).toBe("ducc")
+
+    // Main account in plugin-auth was not overwritten by the secondary signer
+    expect(p.stored.auth).toEqual(mainBefore)
+  })
+
+  test("a ducx account routes Claude models to ducc, and a generate-ducc account routes GPT models to generate-ducx", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const p1 = await plugin()
+    await signIn(p1, "ducx")
+    const o1 = await p1.hooks.auth.loader(p1.getAuth)
+    await o1.fetch(`${o1.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "Opus 5.5", max_tokens: 8 }),
+    })
+    expect(seen[0].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducc")
+    expect(seen[0].headers["user-agent"]).toStartWith("claude-cli/")
+
+    seen.length = 0
+    process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+    const p2 = await plugin()
+    await signIn(p2, "generate-ducc")
+    const o2 = await p2.hooks.auth.loader(p2.getAuth)
+    await o2.fetch(`${o2.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra", max_tokens: 8 }),
+    })
+    expect(seen[0].headers["x-api-key"]).toBe("gen-ducx")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[0].headers["user-agent"]).toStartWith("codex_exec/")
+  })
+
+  test("a ducc account without local ducx falls back to generate-ducx and also reuses another signed-in account's credentials in the same plugin instance", async () => {
+    // No local ducx binary, only du-generate-auth available: ducc account asking for GPT still signs via generate-ducx
+    process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+    const p1 = await plugin()
+    await signIn(p1, "ducc")
+    const o1 = await p1.hooks.auth.loader(p1.getAuth)
+    await o1.fetch(`${o1.baseURL}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra-低风控", input: "hi" }),
+    })
+    expect(seen[0].headers["x-api-key"]).toBe("gen-ducx")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[0].headers["user-agent"]).toStartWith("codex_exec/")
+
+    // Two accounts in one plugin instance (ducc + generate-ducx), with no local ducx and no generate script runnable now:
+    // once generate-ducx's loader/models runs, ducc's GPT test/request reuses generate-ducx's live credential with zero extra spawns
+    seen.length = 0
+    process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+    const p2 = await plugin()
+    await signIn(p2, "generate-ducx")
+    const ducxAuth = { ...p2.stored.auth }
+    await signIn(p2, "ducc")
+    const duccAuth = { ...p2.stored.auth }
+    // Disable both ducx client and generate script after sign-in to prove live reuse without re-signing
+    process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx")
+    process.env.MAGPIE_GENERATE_AUTH_PATH = join(dir, "no-generate")
+    const runsBefore = runs()
+    await p2.hooks.auth.loader(async () => ducxAuth)
+    const oDucc = await p2.hooks.auth.loader(async () => duccAuth)
+    const res = await oDucc.fetch(`${oDucc.baseURL}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra-低风控", input: "hi" }),
+    })
+    expect(res.status).toBe(200)
+    expect(runs()).toBe(runsBefore)
+    expect(seen[0].headers["x-api-key"]).toBe("gen-ducx")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[0].headers["user-agent"]).toStartWith("codex_exec/")
+  })
+
+  test("custom options support borrowable sources, empty override to disable defaults, chat.headers model forwarding, and strict error fallback", async () => {
+    const p = await plugin({
+      modelSources: {
+        "DeepSeek-*": "dush",
+        "gpt-*": "ducx",
+      },
+      modelSourceFallback: "error",
+    })
+    await signIn(p, "ducc")
+    const o = await p.hooks.auth.loader(p.getAuth)
+
+    // Borrowable source reuses ducc's token & UA and overwrites header.source; MODEL_HEADER is stripped before upstream
+    const headers = { "content-type": "application/json" }
+    await p.hooks["chat.headers"]({ model: { id: "DeepSeek-V4.1-Flash", providerID: "baidu-oneapi" }, sessionID: "s-1" }, { headers })
+    expect(headers[MODEL_HEADER]).toBe("DeepSeek-V4.1-Flash")
+    const res1 = await o.fetch(`${o.baseURL}/messages`, { method: "POST", headers, body: JSON.stringify({ model: "DeepSeek-V4.1-Flash" }) })
+    expect(res1.status).toBe(200)
+    expect(seen[0].headers[MODEL_HEADER]).toBeUndefined()
+    expect(seen[0].headers["x-api-key"]).toBe("token-1")
+    expect(seen[0].headers["user-agent"]).toStartWith("claude-cli/")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("dush")
+
+    // With modelSourceFallback: "error" and no ducx available, GPT returns 503 without marking the main account expired
+    const res2 = await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra" }),
+    })
+    expect(res2.status).toBe(503)
+    expect(res2.headers.get("x-magpie-sign-in")).toBeNull()
+    expect(seen).toHaveLength(1)
+
+    // Disabling defaults with {} keeps GPT on the account's own source even when ducx exists
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const pOff = await plugin({ modelSources: {} })
+    await signIn(pOff, "ducc")
+    const oOff = await pOff.hooks.auth.loader(pOff.getAuth)
+    await oOff.fetch(`${oOff.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra" }),
+    })
+    expect(seen[1].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
+  })
+
+  test("401 on an external signer renews that signer alone without overwriting the main account", async () => {
+    process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+    const p = await plugin({ modelSources: { "gpt-*": "generate-ducx" } })
+    await signIn(p, "ducc")
+    const mainBefore = { ...p.stored.auth }
+    const o = await p.hooks.auth.loader(p.getAuth)
+
+    let calls = 0
+    answer = (_req, h) => {
+      calls++
+      if (h["x-api-key"] === "gen-ducx") {
+        generated("ducx", { token: "gen-ducx-2", ts: minute(Date.now()) })
+        return Response.json({ error: "stale" }, { status: 401 })
+      }
+      return Response.json({ ok: true })
+    }
+    const res = await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra" }),
+    })
+    expect(res.status).toBe(200)
+    expect(calls).toBe(2)
+    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["gen-ducx", "gen-ducx-2"])
+    expect(p.stored.auth).toEqual(mainBefore)
+  })
+
+  test("chat.headers percent-encodes non-ASCII model IDs so Headers accepts them and send() decodes them cleanly", async () => {
+    process.env.MAGPIE_DUCX_PATH = fakeDucx()
+    const p = await plugin()
+    await signIn(p, "ducc")
+    const o = await p.hooks.auth.loader(p.getAuth)
+
+    const headers = { "content-type": "application/json" }
+    await p.hooks["chat.headers"]({ model: { id: "gpt-6.3-astra-低风控", providerID: "baidu-oneapi" }, sessionID: "s-utf8" }, { headers })
+    expect(headers[MODEL_HEADER]).toBe(encodeURIComponent("gpt-6.3-astra-低风控"))
+    // Must be valid ISO-8859-1 ByteString for Bun's Headers (same check magpie's host.js performs)
+    const validated = new Headers(headers)
+    expect(validated.get(MODEL_HEADER)).toBe(encodeURIComponent("gpt-6.3-astra-低风控"))
+
+    const res = await o.fetch(`${o.baseURL}/responses`, {
+      method: "POST",
+      headers: validated,
+      body: JSON.stringify({ model: "gpt-6.3-astra-低风控", input: "hi" }),
+    })
+    expect(res.status).toBe(200)
+    expect(seen[0].headers[MODEL_HEADER]).toBeUndefined()
+    expect(seen[0].headers["x-api-key"]).toBe("token-x")
+    expect(JSON.parse(seen[0].headers.comate_custom_header).source).toBe("ducx")
+    expect(seen[0].headers["user-agent"]).toStartWith("codex_exec/")
+
+    const claudeHeaders = { "content-type": "application/json" }
+    await p.hooks["chat.headers"]({ model: { id: "Fable 5.2 尝鲜", providerID: "baidu-oneapi" }, sessionID: "s-utf8-2" }, { headers: claudeHeaders })
+    const res2 = await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: new Headers(claudeHeaders),
+      body: JSON.stringify({ model: "Fable 5.2 尝鲜", max_tokens: 8 }),
+    })
+    expect(res2.status).toBe(200)
+    expect(seen[1].headers[MODEL_HEADER]).toBeUndefined()
+    expect(seen[1].headers["x-api-key"]).toBe("token-1")
+    expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
+  })
+
+  test("config and provider.models expose each mapped model's target source as its tag, route GPT to @ai-sdk/openai, and preserve user-added models from providers.json", async () => {
+    const p = await plugin()
+    const cfg = {}
+    await p.hooks.config(cfg)
+    expect(cfg.provider["baidu-oneapi"].models["Opus 5.5"].tag).toBe("ducc")
+    expect(cfg.provider["baidu-oneapi"].models["Opus 5.5"].provider).toBeUndefined()
+    expect(cfg.provider["baidu-oneapi"].models["Claude Sonnet 5.5"].tag).toBe("ducc")
+    expect(cfg.provider["baidu-oneapi"].models["Fable 5.2 尝鲜"].tag).toBe("ducc")
+    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra"].tag).toBe("ducx")
+    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra"].provider).toEqual({ npm: "@ai-sdk/openai" })
+    expect(cfg.provider["baidu-oneapi"].models["gpt-6.3-astra-低风控"].provider).toEqual({ npm: "@ai-sdk/openai" })
+    expect(cfg.provider["baidu-oneapi"].models["gpt-image-2"].tag).toBe("ducx")
+    expect(cfg.provider["baidu-oneapi"].models["gpt-image-2"].provider).toEqual({ npm: "@ai-sdk/openai-compatible" })
+    expect(cfg.provider["baidu-oneapi"].models["GLM-5.3"].tag).toBeUndefined()
+
+    mkdirSync(join(dir, "xdg", "magpie"), { recursive: true })
+    writeFileSync(
+      join(dir, "xdg", "magpie", "providers.json"),
+      JSON.stringify({ providers: [{ id: "baidu-oneapi", models: ["Opus 5.5", "gpt-6.4-secret", "custom-hidden-1"] }] }),
+    )
+
+    await signIn(p)
+    const c = cfg.provider["baidu-oneapi"]
+    const provider = {
+      id: "baidu-oneapi",
+      models: Object.fromEntries(
+        Object.entries(c.models).map(([id, m]) => [id, { id, providerID: "baidu-oneapi", name: m.name, api: { id, url: c.api, npm: m.provider?.npm ?? c.npm }, limit: m.limit }]),
+      ),
+    }
+    answer = () => Response.json({ data: [{ id: "Opus 5.5" }, { id: "gpt-6.3-astra" }, { id: "GLM-5.3" }] })
+    const got = await p.hooks.provider.models(provider, { auth: p.stored.auth })
+    expect(got["Opus 5.5"]).toMatchObject({ tag: "ducc", api: { npm: "@ai-sdk/anthropic" } })
+    expect(got["gpt-6.3-astra"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
+    expect(got["gpt-6.3-astra-低风控"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
+    expect(got["gpt-6.4-secret"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
+    expect(got["custom-hidden-1"]).toMatchObject({ api: { npm: "@ai-sdk/anthropic" } })
+    expect(got["custom-hidden-1"].tag).toBeUndefined()
+    expect(got["GLM-5.3"].tag).toBeUndefined()
+    expect(got["GLM-5.3"].api.npm).toBe("@ai-sdk/anthropic")
+  })
+
+  test("an expired account renewed before sending still renews again on 401 instead of resending the rejected credential", async () => {
+    const p = await plugin({ modelSources: {} })
+    await signIn(p, "ducc")
+    // Force initial account to be expired so resolveRequestTarget renews it before go()
+    p.stored.auth.expires = Date.now() - 1000
+    // First renewal produces token-2 (signed 2 minutes ago so a 401 may renew again)
+    set("ts", minute(Date.now() - 120e3))
+    set("token", "token-2")
+    let hits = 0
+    answer = (_req, h) => {
+      hits++
+      if (h["x-api-key"] === "token-2") {
+        set("ts", minute(Date.now()))
+        set("token", "token-3")
+        return Response.json({ error: "rejected" }, { status: 401 })
+      }
+      return Response.json({ ok: true })
+    }
+    const o = await p.hooks.auth.loader(p.getAuth)
+    const res = await o.fetch(`${o.baseURL}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "Opus 5.5", max_tokens: 8 }),
+    })
+    expect(res.status).toBe(200)
+    expect(hits).toBe(2)
+    expect(seen.map((r) => r.headers["x-api-key"])).toEqual(["token-2", "token-3"])
+  })
+
+  test("cross-signer cache never reuses another user's credentials and combines candidate failure reasons", async () => {
+    // bob signs in as generate-ducx; alice signs in as ducc
+    process.env.MAGPIE_GENERATE_AUTH_PATH = fakeGenerate()
+    const p = await plugin({ modelSourceFallback: "error" })
+    set(
+      "gen-ducx.json",
+      JSON.stringify({
+        username: "bob",
+        modelToken: "bob-ducx-tok",
+        sessionKey: "k",
+        header: JSON.stringify({
+          agentId: "ducx:user:bob",
+          username: "bob",
+          source: "ducx",
+          sourceVersion: GENERATED_VERSION.ducx,
+          os: "linux",
+          "x-source-auth-timestamp": minute(Date.now() - 3600e3),
+          "x-source-auth-signature": "sig-bob",
+        }),
+      }),
+    )
+    await signIn(p, "generate-ducx")
+    const bobDucx = { ...p.stored.auth }
+    await signIn(p, "ducc") // user "u"
+    const userDucc = { ...p.stored.auth }
+
+    // Disable local ducx and fail generate-auth; load bob's account first so bob's cred is in state.accountCreds
+    process.env.MAGPIE_DUCX_PATH = join(dir, "no-ducx")
+    set("fail-gen", "1")
+    await p.hooks.auth.loader(async () => bobDucx)
+    const oUser = await p.hooks.auth.loader(async () => userDucc)
+
+    const res = await oUser.fetch(`${oUser.baseURL}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra", input: "hi" }),
+    })
+    expect(res.status).toBe(503)
+    const errBody = await res.json()
+    // Must not use bob's token, and must surface both local ducx and generate-ducx failure reasons
+    expect(seen).toHaveLength(0)
+    expect(errBody.error.message).toContain("ducx")
+    expect(errBody.error.message).toContain("generate-ducx")
   })
 })

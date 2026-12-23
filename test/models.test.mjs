@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, configModel, isDecisionId, providerModel, specOf } from "../lib/models.mjs"
+import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, RESPONSES_NPM, configModel, isDecisionId, isResponsesId, providerModel, specOf } from "../lib/models.mjs"
 
 // what the gateway's /v1/models gave on 2026-11-26
 const GATEWAY = [
@@ -111,6 +111,22 @@ describe("configModel", () => {
     expect(configModel("Kimi K2.6")).not.toHaveProperty("variants")
     expect(configModel("Opus 5.5").modalities.input).toEqual(["text", "image", "pdf"])
     expect(configModel("Gemini 3.7 Flash").modalities.input).toEqual(["text", "image", "video", "audio", "pdf"])
+  })
+
+  test("GPT chat models use @ai-sdk/openai (Responses), Claude and other chat models keep @ai-sdk/anthropic (Messages), and GPT image models keep @ai-sdk/openai-compatible", () => {
+    const tpl = { id: "Opus 5.5", providerID: "baidu-oneapi", api: { id: "Opus 5.5", url: "https://gw/v1", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } }
+    for (const id of ["gpt-6.3-astra-低风控", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.4-preview"]) {
+      expect(isResponsesId(id), id).toBe(true)
+      expect(configModel(id).provider, id).toEqual({ npm: RESPONSES_NPM })
+      expect(providerModel(id, { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" }).api.npm, id).toBe(RESPONSES_NPM)
+    }
+    for (const id of ["Opus 5.5", "Claude Sonnet 5.5", "Fable 5.2 尝鲜", "DeepSeek-V4.1-Flash", "GLM-5.3"]) {
+      expect(isResponsesId(id), id).toBe(false)
+      expect(configModel(id).provider, id).toBeUndefined()
+      expect(providerModel(id, { tpl, url: "https://gw/v1", npm: "@ai-sdk/anthropic" }).api.npm, id).toBe("@ai-sdk/anthropic")
+    }
+    expect(isResponsesId("gpt-image-2")).toBe(false)
+    expect(configModel("gpt-image-2").provider).toEqual({ npm: IMAGE_NPM })
   })
 
   test("a model the table doesn't know is 200K in and 32K out", () => {

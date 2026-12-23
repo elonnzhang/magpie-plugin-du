@@ -19,7 +19,8 @@ import { GENERATED, generate } from "./lib/generate.mjs"
 import { fieldOf } from "./lib/header.mjs"
 import { jsonToSseResponse, prepareImageRequest } from "./lib/images.mjs"
 import { messageSessionBody, SESSION_HEADER } from "./lib/message-session.mjs"
-import { DECISION_MODELS, IMAGE_MODELS, MODELS, configModel, isDecisionId, providerModel } from "./lib/models.mjs"
+import { MODEL_HEADER, parseModelOptions, readSignerCreds, readUserModels, requestModelId, resolveModelSource, saveSignerCred } from "./lib/model-sources.mjs"
+import { DECISION_MODELS, IMAGE_MODELS, MODELS, configModel, isDecisionId, isResponsesId, providerModel } from "./lib/models.mjs"
 import { isPreferred } from "./lib/preferred.mjs"
 import { CLIENTS, probe } from "./lib/probe.mjs"
 import { captureCookies, dayRange, fetchModelRates, fetchMonthQuota, fetchQuota, fetchUsageStats, gatewayBase, panelBase, quotaLeft, sameJar, shapeQuota } from "./lib/quota.mjs"
@@ -27,8 +28,8 @@ import { clientUA } from "./lib/user-agent.mjs"
 
 // provider is the plugin's name, the one magpie uses to find it in its
 const PROVIDER = "baidu-oneapi"
-// every model is served on the gateway's Anthropic Messages endpoint, as
-// the relay provider sends them all there (GLM, DeepSeek and gpt too)
+// every non-GPT chat model is served on the gateway's Anthropic Messages
+// endpoint; GPT chat models use OpenAI's Responses endpoint (@ai-sdk/openai)
 const NPM = "@ai-sdk/anthropic"
 const DAY = 24 * 3600e3
 const HEADER_TTL = 7 * DAY
@@ -226,6 +227,7 @@ async function renew(state, client, auth) {
   const cred = await signSource(state, auth.signer, issuedOfCred(auth))
   const next = { ...auth, ...signedFields(auth, cred) }
   await client.auth.set({ path: { id: PROVIDER }, body: next })
+  rememberAccountCred(state, next)
   return next
 }
 
@@ -235,6 +237,174 @@ function refusal(message) {
     headers: { "content-type": "application/json", "x-magpie-sign-in": "expired" },
   })
 }
+
+function decodeHeaderValue(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s) return ""
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+function unavailable(message) {
+  return new Response(JSON.stringify({ type: "error", error: { type: "api_error", message } }), {
+    status: 503,
+    headers: { "content-type": "application/json" },
+  })
+}
+
+function loadSignerCreds(state) {
+  if (state.signerCreds) return Promise.resolve(state.signerCreds)
+  state.signerCredsLoad ??= readSignerCreds()
+    .then((disk) => (state.signerCreds = new Map(Object.entries(disk))))
+    .finally(() => (state.signerCredsLoad = undefined))
+  return state.signerCredsLoad
+}
+
+function signersFor(targetSource, accountSigner) {
+  if (GENERATED[targetSource]) return [targetSource]
+  const gen = Object.keys(GENERATED).find((k) => GENERATED[k] === targetSource)
+  const client = CLIENTS[targetSource] ? targetSource : null
+  if (GENERATED[accountSigner]) return [gen, client].filter(Boolean)
+  return [client, gen].filter(Boolean)
+}
+
+const signerKey = (signer, username) => (username ? `${username}\0${signer}` : signer)
+const signerFromKey = (key) => (key.includes("\0") ? key.slice(key.indexOf("\0") + 1) : key)
+const sameUser = (cred, username) => fieldOf(cred?.header, "username") === (username || "")
+
+function rememberAccountCred(state, auth) {
+  if (!canSend(auth) || expiredCred(auth) || !REAL.includes(auth.signer)) return
+  if (fieldOf(auth.header, "source") !== agentOf(auth.signer)) return
+  const key = signerKey(auth.signer, fieldOf(auth.header, "username"))
+  const prev = state.accountCreds.get(key)
+  if (prev && Number(prev.expires) > Number(auth.expires)) return
+  state.accountCreds.set(key, { access: auth.access, header: auth.header, expires: Number(auth.expires) })
+}
+
+function findCachedCred(creds, accountCreds, signer, username) {
+  const scoped = signerKey(signer, username)
+  for (const map of [creds, accountCreds]) {
+    const hit = map.get(scoped)
+    if (hit && sameUser(hit, username)) return hit
+    // legacy unscoped key in signer-creds.json: accept only when its header belongs to the same user
+    if (scoped !== signer) {
+      const legacy = map.get(signer)
+      if (legacy && sameUser(legacy, username)) return legacy
+    }
+  }
+  return undefined
+}
+
+async function resolveExternalSigner(state, targetSource, accountSigner, username) {
+  const creds = await loadSignerCreds(state)
+  const candidates = signersFor(targetSource, accountSigner)
+  // First pass: reuse any fresh cached credential or another signed-in account of the same user
+  for (const signer of candidates) {
+    const hit = findCachedCred(creds, state.accountCreds, signer, username)
+    if (hit && !expiredCred(hit)) return { signer, cred: hit }
+  }
+  // Second pass: sign on demand through the first available signer (client or generate-*)
+  const errors = []
+  for (const signer of candidates) {
+    const prev = findCachedCred(creds, state.accountCreds, signer, username)
+    try {
+      const cred = await signSource(state, signer, issuedOfCred(prev))
+      const key = signerKey(signer, fieldOf(cred.header, "username"))
+      creds.set(key, cred)
+      state.accountCreds.set(key, cred)
+      await saveSignerCred(key, cred).catch(() => {})
+      if (username && !sameUser(cred, username)) {
+        errors.push(new Error(`${signer} signed for another user; refusing cross-user credential`))
+        continue
+      }
+      return { signer, cred }
+    } catch (e) {
+      errors.push(e)
+    }
+  }
+  if (errors.length === 0) throw new Error(`no signer available for ${targetSource}`)
+  const message = [...new Set(errors.map((e) => e?.message ?? String(e)))].join("; ")
+  const allBackoff = errors.every((e) => e?.backoff)
+  throw Object.assign(new Error(message), allBackoff ? { backoff: true } : {})
+}
+
+async function renewExternalSigner(state, cur) {
+  const creds = await loadSignerCreds(state)
+  const username = fieldOf(cur.header, "username")
+  const latest = findCachedCred(creds, state.accountCreds, cur.signer, username)
+  if (latest && !expiredCred(latest)) {
+    const header = billedHeader(cur.source, cur.signer, latest.header)
+    if (header !== cur.header || latest.access !== cur.access) {
+      return { ...cur, access: latest.access, header, expires: latest.expires }
+    }
+  }
+  if (issuedOfCred(cur) >= Date.now() - (Date.now() % 60e3)) return null
+  const cred = await signSource(state, cur.signer, issuedOfCred(cur))
+  const key = signerKey(cur.signer, fieldOf(cred.header, "username"))
+  creds.set(key, cred)
+  state.accountCreds.set(key, cred)
+  await saveSignerCred(key, cred).catch(() => {})
+  if (username && !sameUser(cred, username)) return null
+  const next = { ...cur, access: cred.access, header: billedHeader(cur.source, cur.signer, cred.header), expires: cred.expires }
+  return next.header === cur.header && next.access === cur.access ? null : next
+}
+
+async function refreshCachedSigners(state, skipSigner, skipUsername) {
+  const creds = await loadSignerCreds(state)
+  const now = Date.now()
+  for (const [key, cached] of [...creds.entries()]) {
+    const signer = signerFromKey(key)
+    const user = fieldOf(cached?.header, "username")
+    if (!REAL.includes(signer) || (signer === skipSigner && user === (skipUsername || ""))) continue
+    if (Number(cached?.expires) - now > RENEW_LEAD) continue
+    try {
+      const cred = await signSource(state, signer, issuedOfCred(cached))
+      const nextKey = signerKey(signer, fieldOf(cred.header, "username"))
+      creds.set(nextKey, cred)
+      state.accountCreds.set(nextKey, cred)
+      await saveSignerCred(nextKey, cred).catch(() => {})
+    } catch {}
+  }
+}
+
+async function resolveRequestTarget(state, client, auth, targetSource) {
+  const ensureAccount = async () => {
+    if (!expiredCred(auth)) return { ok: true, auth }
+    try {
+      return { ok: true, auth: await renew(state, client, auth) }
+    } catch (e) {
+      return { ok: false, error: refusal(`${PROVIDER}: the header expired and could not be renewed (${e?.message ?? e}). Check ${auth.signer}, then sign in to ${PROVIDER} again.`) }
+    }
+  }
+  if (!targetSource || targetSource === auth.source) {
+    const res = await ensureAccount()
+    return res.ok ? { cur: res.auth, auth: res.auth, kind: "account" } : { error: res.error }
+  }
+  const reuseSigner =
+    (!REAL.includes(targetSource) && BORROWABLE.includes(targetSource)) ||
+    (agentOf(targetSource) === agentOf(auth.signer) && (!GENERATED[targetSource] || targetSource === auth.signer))
+  if (reuseSigner) {
+    const res = await ensureAccount()
+    if (!res.ok) return { error: res.error }
+    const header = billedHeader(targetSource, res.auth.signer, res.auth.header)
+    return { cur: { ...res.auth, source: targetSource, header }, auth: res.auth, kind: "borrowed", targetSource }
+  }
+  try {
+    const { signer, cred } = await resolveExternalSigner(state, targetSource, auth.signer, fieldOf(auth.header, "username"))
+    const header = billedHeader(targetSource, signer, cred.header)
+    return { cur: { ...auth, source: targetSource, signer, access: cred.access, header, expires: cred.expires }, auth, kind: "external", targetSource }
+  } catch (e) {
+    if (state.modelRules.fallback === "error") {
+      return { error: unavailable(`${PROVIDER}: model requires source ${targetSource}, but signing failed (${e?.message ?? e})`) }
+    }
+    if (!e?.backoff) console.error(`${PROVIDER}: could not sign ${targetSource} (${e?.message ?? e}); falling back to ${auth.source}`)
+    const res = await ensureAccount()
+    return res.ok ? { cur: res.auth, auth: res.auth, kind: "account" } : { error: res.error }
+  }
+}
+
 // send makes a request with the account's header. One past its 7 days is
 // renewed first; the request is refused when its signer can't sign one, and
 // magpie then moves on to another account. A 401 or 403 is retried once, with
@@ -242,10 +412,13 @@ function refusal(message) {
 async function send(state, client, getAuth, input, init = {}) {
   let auth = await current(client, getAuth)
   if (!canSend(auth)) return refusal(`${PROVIDER}: not signed in. Sign in to ${PROVIDER} again.`)
+  rememberAccountCred(state, auth)
   const request = input instanceof Request ? input : undefined
   const headers = new Headers(init.headers ?? request?.headers)
   const session = headers.get(SESSION_HEADER)?.trim()
   headers.delete(SESSION_HEADER)
+  const headerModel = decodeHeaderValue(headers.get(MODEL_HEADER))
+  headers.delete(MODEL_HEADER)
   const method = init.method ?? request?.method ?? "GET"
   const url = request?.url ?? String(input)
   const cleanPath = url.split(/[?#]/, 1)[0]
@@ -260,6 +433,8 @@ async function send(state, client, getAuth, input, init = {}) {
   const body = init.body == null && request?.body ? await request.clone().arrayBuffer()
     : init.body instanceof ReadableStream ? await new Response(init.body).arrayBuffer()
     : init.body
+  const modelId = headerModel || (await requestModelId({ url, headers, body }))
+  const targetSource = resolveModelSource(modelId, state.modelRules)
   const prepared = await prepareImageRequest({ url, method, headers, body })
   const rewritten = prepared.url !== url
   const go = async (cur) => {
@@ -280,32 +455,44 @@ async function send(state, client, getAuth, input, init = {}) {
     }
     return res
   }
-  if (expiredCred(auth)) {
-    try {
-      auth = await renew(state, client, auth)
-    } catch (e) {
-      return refusal(`${PROVIDER}: the header expired and could not be renewed (${e?.message ?? e}). Check ${auth.signer}, then sign in to ${PROVIDER} again.`)
-    }
+  const resolved = await resolveRequestTarget(state, client, auth, targetSource)
+  if (resolved.error) return resolved.error
+  auth = resolved.auth
+  const cur = resolved.cur
+  if (modelId && agentOf(cur.source) !== agentOf(auth.source)) {
+    console.error(`${PROVIDER}: ${modelId}: ${agentOf(auth.source)} -> ${agentOf(cur.source)}`)
   }
-  const res = await go(auth)
+  const res = await go(cur)
   if (res.status !== 401 && res.status !== 403) return res
-  // another request in flight may already have renewed and saved newer credentials
   let next
-  const latest = await current(client, getAuth)
-  if (canSend(latest) && !expiredCred(latest) && (latest.header !== auth.header || latest.access !== auth.access)) {
-    next = latest
-  } else {
-    // a header signed this minute has no newer one to give way to (its timestamp is
-    // to the minute): signing again would only fail and set the source's backoff
-    if (issuedOfCred(auth) >= Date.now() - (Date.now() % 60e3)) return res
-    // turned away: signed anew, and sent once more unless that is the very header
-    // the gateway just refused (the client's cache, its auth server being down)
+  if (resolved.kind === "external") {
     try {
-      next = await renew(state, client, auth)
+      next = await renewExternalSigner(state, cur)
     } catch {
       return res
     }
-    if (next.header === auth.header && next.access === auth.access) return res
+    if (!next) return res
+  } else {
+    // another request in flight may already have renewed and saved newer credentials
+    const latest = await current(client, getAuth)
+    if (canSend(latest) && !expiredCred(latest) && (latest.header !== auth.header || latest.access !== auth.access)) {
+      next = latest
+    } else {
+      // a header signed this minute has no newer one to give way to (its timestamp is
+      // to the minute): signing again would only fail and set the source's backoff
+      if (issuedOfCred(cur) >= Date.now() - (Date.now() % 60e3)) return res
+      // turned away: signed anew, and sent once more unless that is the very header
+      // the gateway just refused (the client's cache, its auth server being down)
+      try {
+        next = await renew(state, client, auth)
+      } catch {
+        return res
+      }
+      if (next.header === auth.header && next.access === auth.access) return res
+    }
+    if (resolved.kind === "borrowed") {
+      next = { ...next, source: resolved.targetSource, header: billedHeader(resolved.targetSource, next.signer, next.header) }
+    }
   }
   let again
   try {
@@ -532,12 +719,20 @@ const withRate = (model, rate) => {
   return rest
 }
 
-export const BaiduOneAPIPlugin = async ({ client }) => {
+const withSourceTag = (model, source) => {
+  if (source) return { ...model, tag: agentOf(source) }
+  if (!model || !("tag" in model)) return model
+  const { tag: _tag, ...rest } = model
+  return rest
+}
+
+export const BaiduOneAPIPlugin = async ({ client }, options) => {
   // the signing in flight and the signings that failed, of every account (by
   // source); an account's own state is only what getAuth gives for it; the
-  // model rates read last (modelRates), and ego lite's cookies being read and
-  // when it last failed to give them (cookiesKept)
-  const state = { flights: new Map(), failures: new Map(), rates: undefined, ego: undefined, egoFailed: 0, egoWhy: "" }
+  // model rates read last (modelRates), ego lite's cookies state, and the
+  // per-model source routing rules from Settings → Plugins → Options.
+  const modelRules = parseModelOptions(options, BILLABLE, { warn: (msg) => console.error(`${PROVIDER}: ${msg}`) })
+  const state = { flights: new Map(), failures: new Map(), rates: undefined, ego: undefined, egoFailed: 0, egoWhy: "", modelRules, signerCreds: undefined, signerCredsLoad: undefined, accountCreds: new Map() }
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -547,13 +742,17 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         api: baseURL(),
         website: panelBase(),
         decide: true,
-        models: Object.fromEntries([...MODELS, ...IMAGE_MODELS, ...DECISION_MODELS].map(([id]) => [id, configModel(id)])),
+        models: Object.fromEntries(
+          [...MODELS, ...IMAGE_MODELS, ...DECISION_MODELS].map(([id]) => [id, withSourceTag(configModel(id), resolveModelSource(id, state.modelRules))]),
+        ),
       }
     },
     async "chat.headers"(input, output) {
       const id = (input.model?.providerID ?? input.provider?.info?.id)?.split("#", 1)[0]
-      if ((id === PROVIDER || id === `${PROVIDER}-plugin`) && input.sessionID) {
-        output.headers[SESSION_HEADER] = input.sessionID
+      if (id === PROVIDER || id === `${PROVIDER}-plugin`) {
+        if (input.sessionID) output.headers[SESSION_HEADER] = input.sessionID
+        const model = input.model?.id || input.message?.model?.modelID
+        if (model) output.headers[MODEL_HEADER] = encodeURIComponent(model)
       }
     },
     auth: {
@@ -564,6 +763,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       async loader(getAuth) {
         const auth = await current(client, getAuth)
         if (!canSend(auth)) return {}
+        rememberAccountCred(state, auth)
         return {
           baseURL: baseURL(),
           apiKey: auth.access,
@@ -633,6 +833,9 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
           if (e?.backoff) return undefined
           throw e
         }
+        await refreshCachedSigners(state, auth.signer, fieldOf(cred.header, "username"))
+        const next = { ...auth, ...signedFields(auth, cred) }
+        rememberAccountCred(state, next)
         return { ...(auth === stored ? {} : auth), ...signedFields(auth, cred) }
       },
       refreshLead: RENEW_LEAD,
@@ -643,6 +846,7 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
       async models(provider, { auth, signal } = {}) {
         const acc = upgraded(auth)
         if (!canSend(acc)) return provider.models
+        rememberAccountCred(state, acc)
         // asked alongside the gateway's list, within the same 10s
         const rates = signal?.aborted ? Promise.resolve(new Map()) : modelRates(state)
         let list
@@ -664,6 +868,13 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
         const tpl = Object.values(provider.models).find((m) => !m?.decides && (!m?.api?.npm || m.api.npm === NPM)) ?? Object.values(provider.models)[0]
         if (ids.length === 0 || !tpl) return provider.models
         const builtinExtra = new Set([...IMAGE_MODELS, ...DECISION_MODELS].map(([id]) => id))
+        const listedIds = new Set(ids.map((m) => m.id))
+        const hiddenVariants = MODELS.map(([id]) => id).filter((id) => {
+          const base = id.endsWith("-低风控") ? id.slice(0, -"-低风控".length) : ""
+          return base && listedIds.has(base) && !listedIds.has(id) && !builtinExtra.has(id)
+        })
+        const userModels = await readUserModels(provider?.id || PROVIDER)
+        const extraModels = [...new Set([...hiddenVariants, ...userModels])].filter((id) => !listedIds.has(id) && !builtinExtra.has(id))
         // by the exact id: squash would give "DeepSeek-V4-Flash" the rate of "DeepSeek-V4-Flash-内部"
         const rateOf = await rates
         return Object.fromEntries([
@@ -671,15 +882,25 @@ export const BaiduOneAPIPlugin = async ({ client }) => {
             .filter((m) => !builtinExtra.has(m.id))
             .map((m) => [
               m.id,
-              withRate(
-                isDecisionId(m.id)
-                  ? providerModel(m.id, { tpl: provider.models[m.id] ?? tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })
-                  : (provider.models[m.id] ?? providerModel(m.id, { tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })),
-                rateOf.get(m.id),
+              withSourceTag(
+                withRate(
+                  isDecisionId(m.id) || isResponsesId(m.id)
+                    ? providerModel(m.id, { tpl: provider.models[m.id] ?? tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })
+                    : (provider.models[m.id] ?? providerModel(m.id, { tpl, name: typeof m.name === "string" ? m.name : "", url: baseURL(), npm: NPM })),
+                  rateOf.get(m.id),
+                ),
+                resolveModelSource(m.id, state.modelRules),
               ),
             ]),
-          ...IMAGE_MODELS.map(([id]) => [id, withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id))]),
-          ...DECISION_MODELS.map(([id]) => [id, withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id))]),
+          ...extraModels.map((id) => [
+            id,
+            withSourceTag(
+              withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id)),
+              resolveModelSource(id, state.modelRules),
+            ),
+          ]),
+          ...IMAGE_MODELS.map(([id]) => [id, withSourceTag(withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id)), resolveModelSource(id, state.modelRules))]),
+          ...DECISION_MODELS.map(([id]) => [id, withSourceTag(withRate(providerModel(id, { tpl: provider.models[id] ?? tpl, url: baseURL(), npm: NPM }), rateOf.get(id)), resolveModelSource(id, state.modelRules))]),
         ])
       },
     },
