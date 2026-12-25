@@ -1395,6 +1395,21 @@ describe("models", () => {
     expect(got["Brand-New 1"].variants).toEqual({})
   })
 
+  test("a table model magpie hands back with an older table's limits gets its row's; a model the table doesn't know keeps magpie's", async () => {
+    const p = await plugin()
+    await signIn(p)
+    const g = await given(p)
+    const stale = { limit: { context: 200_000, output: 32_000 }, capabilities: { input: { text: true } } }
+    for (const id of ["Kimi K3.2 Flash", "DeepSeek-V4-Pro"]) g.models[id] = { ...g.models[id], ...stale }
+    g.models["Brand-New 1"] = { id: "Brand-New 1", providerID: "baidu-oneapi", name: "Brand-New 1", api: { id: "Brand-New 1" }, limit: { context: 400_000, output: 64_000 } }
+    answer = () => Response.json({ data: [{ id: "Kimi K3.2 Flash" }, { id: "DeepSeek-V4-Pro" }, { id: "Brand-New 1" }] })
+    const got = await p.hooks.provider.models(g, { auth: p.stored.auth })
+    expect(got["Kimi K3.2 Flash"]).toMatchObject({ limit: { context: 1_048_576, output: 1_048_576 }, capabilities: { input: { image: true, video: true } } })
+    expect(Object.keys(got["Kimi K3.2 Flash"].variants)).toEqual(["low", "high", "max"])
+    expect(got["DeepSeek-V4-Pro"].limit).toEqual({ context: 1_048_576, output: 393_216 })
+    expect(got["Brand-New 1"].limit).toEqual({ context: 400_000, output: 64_000 })
+  })
+
   test("refresh keeps a custom API mapping and links old Chinese picks to the new public IDs", async () => {
     const p = await plugin()
     await signIn(p)
@@ -2155,7 +2170,7 @@ describe("per-model source routing (plugin options)", () => {
     expect(JSON.parse(seen[1].headers.comate_custom_header).source).toBe("ducc")
   })
 
-  test("config and provider.models expose each mapped model's target source as its tag, route GPT to @ai-sdk/openai, use pure-ASCII IDs for non-ASCII upstream models, and preserve user-added models from providers.json", async () => {
+  test("config and provider.models expose each mapped model's target source as its tag, route GPT to @ai-sdk/openai, use pure-ASCII IDs for non-ASCII upstream models, keep user-added hidden models from providers.json, and drop the table's models the gateway no longer lists", async () => {
     const p = await plugin()
     const cfg = {}
     await p.hooks.config(cfg)
@@ -2182,7 +2197,7 @@ describe("per-model source routing (plugin options)", () => {
     mkdirSync(join(dir, "xdg", "magpie"), { recursive: true })
     writeFileSync(
       join(dir, "xdg", "magpie", "providers.json"),
-      JSON.stringify({ providers: [{ id: "baidu-oneapi", models: ["Opus 5.5", "gpt-6.3-astra-低风控", "gpt-6.2-astra-低风控", "gpt-6.4-secret", "custom-hidden-1"] }] }),
+      JSON.stringify({ providers: [{ id: "baidu-oneapi", models: ["Opus 5.5", "gpt-6.3-astra-低风控", "gpt-6.2-astra-低风控", "Claude Haiku 5.5", "gpt-6.4-secret", "custom-hidden-1"] }] }),
     )
 
     await signIn(p)
@@ -2207,13 +2222,10 @@ describe("per-model source routing (plugin options)", () => {
       api: { id: "gpt-6.3-astra-低风控", npm: "@ai-sdk/openai" },
     })
     expect(got["gpt-6.3-astra-低风控"]).toBeUndefined()
-    expect(got["gpt-6.2-astra-low-risk"]).toMatchObject({
-      id: "gpt-6.2-astra-low-risk",
-      name: "gpt-6.2-astra-低风控",
-      tag: "ducx",
-      api: { id: "gpt-6.2-astra-低风控", npm: "@ai-sdk/openai" },
-    })
+    // in the table, kept by the user, but the gateway lists neither it nor gpt-6.2-astra
+    expect(got["gpt-6.2-astra-low-risk"]).toBeUndefined()
     expect(got["gpt-6.2-astra-低风控"]).toBeUndefined()
+    expect(got["Claude Haiku 5.5"]).toBeUndefined()
     expect(got["gpt-6.4-secret"]).toMatchObject({ tag: "ducx", api: { npm: "@ai-sdk/openai" } })
     expect(got["custom-hidden-1"]).toMatchObject({ api: { npm: "@ai-sdk/anthropic" } })
     expect(got["custom-hidden-1"].tag).toBeUndefined()

@@ -1,17 +1,18 @@
 import { describe, expect, test } from "bun:test"
 import { DECISION_MODELS, EFFORTS, GEMINI_NPM, IMAGE_MODELS, IMAGE_NPM, INPUTS, MODELS, RESPONSES_NPM, configModel, isDecisionId, isResponsesId, providerModel, publicModelId, specOf, upstreamModelId } from "../lib/models.mjs"
 
-// what the gateway's /v1/models gave on 2026-11-26
+// what the gateway's /v1/models gave on 2026-12-25
 const GATEWAY = [
-  "Claude Haiku 5.5", "Claude Sonnet 5", "Claude Sonnet 5.5", "DeepSeek-V4-Flash", "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash",
-  "DeepSeek-V4.1-Flash-1214", "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0", "Fable 5.1", "Fable 5.2 尝鲜", "Gemini 3.7 Flash",
-  "Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "GLM-5.2", "GLM-5.3",
-  "GLM-5.3-Flash", "GLM-5.4", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol",
-  "gpt-6.2-astra", "gpt-6.2-astra-低风控", "gpt-6.2-sol", "gpt-6.2-sol-低风控", "gpt-6.3-astra", "gpt-6.3-astra-低风控", "Grok-4.6", "Grok-4.7",
-  "Kimi K2.6", "Kimi K3", "Kimi K3.1 Pro", "Kimi-K2.7-Code", "MiniMax-M3", "MiniMax-M4", "Opus 4.8", "Opus 5", "Opus 5.5",
+  "DeepSeek-V4-Flash", "DeepSeek-V4-Pro", "DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1214", "ERNIE-5.5-Flash-Preview", "ERNIE-Light-DT-1.0",
+  "GLM-5.2", "GLM-5.3", "GLM-5.3-Flash", "GLM-5.4", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "Grok-4.6", "Grok-4.7",
+  "Kimi K2.6", "Kimi K3", "Kimi K3.1 Pro", "Kimi K3.2 Flash", "MiniMax-M3", "MiniMax-M4", "Opus 5.5",
 ]
 // gone from the gateway's list, kept in the table
-const KEPT = ["Claude Haiku 4.5", "Claude Sonnet 4.6", "Grok-4.5"]
+const KEPT = [
+  "Claude Haiku 5.5", "Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Sonnet 5", "Claude Sonnet 4.6", "Opus 5", "Opus 4.8", "Fable 5.2 尝鲜", "Fable 5.1",
+  "gpt-6.3-astra-低风控", "gpt-6.2-sol-低风控", "gpt-6.2-astra-低风控", "gpt-6.2-astra", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+  "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Gemini 3.8 Flash", "Gemini 3.7 Flash", "Grok-4.5", "Kimi-K2.7-Code",
+]
 
 describe("specOf", () => {
   test("finds a model whatever its spelling: case, spaces, hyphens", () => {
@@ -26,7 +27,8 @@ describe("specOf", () => {
     expect(specOf("DeepSeek-V4.1-Flash").efforts).toEqual(["low", "high", "max"])
     expect(specOf("gpt-5.6-sol").efforts).toEqual(["none", "low", "medium", "high", "xhigh", "max"])
     expect(specOf("Kimi K2.6").efforts).toEqual([])
-    expect(specOf("Claude Haiku 5.5").efforts).toEqual([])
+    expect(specOf("MiniMax-M3").efforts).toEqual([])
+    expect(specOf("Claude Haiku 5.5").efforts).toEqual(["low", "medium", "high", "xhigh", "max"])
   })
 
   test("Opus shows as a Claude model, found by the gateway's id", () => {
@@ -40,10 +42,17 @@ describe("specOf", () => {
     expect(specOf("Brand-New 1")).toEqual({ id: "Brand-New 1", name: "Brand-New 1", context: 200_000, output: 32_000, efforts: [], input: ["text"] })
   })
 
-  test("MiniMax-M4's output is the gateway's limit, under the 512000 its maker lists", () => {
+  test("MiniMax-M4's output is the gateway's limit, 262144", () => {
     expect(specOf("MiniMax-M4")).toMatchObject({ context: 1_000_000, output: 262_144 })
     expect(configModel("MiniMax-M4").limit).toEqual({ context: 1_000_000, output: 262_144 })
-    expect(specOf("MiniMax-M3").output).toBe(512_000)
+    expect(specOf("MiniMax-M3").output).toBe(524_288)
+  })
+
+  test("gpt-6.1-terra and Kimi K3.2 Flash have the limits, efforts and inputs models.dev lists", () => {
+    expect(specOf("gpt-6.1-terra")).toMatchObject({ name: "gpt-6.1-terra", context: 1_050_000, output: 128_000, efforts: ["none", "low", "medium", "high", "xhigh", "max"], input: ["text", "image", "pdf"] })
+    expect(configModel("gpt-6.1-terra").provider).toEqual({ npm: RESPONSES_NPM })
+    expect(specOf("Kimi K3.2 Flash")).toMatchObject({ name: "Kimi K3.2 Flash", context: 1_048_576, output: 1_048_576, efforts: ["low", "high", "max"], input: ["text", "image", "video"] })
+    expect(specOf("kimi-k3.2-flash").name).toBe("Kimi K3.2 Flash")
   })
 
   test("Fable 5.2 and gpt-6.2 have the limits, efforts and inputs their makers list, found by the gateway's id", () => {

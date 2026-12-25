@@ -129,7 +129,7 @@ curl -sS "http://127.0.0.1:<端口>/v1/messages" \
 
 - **思考档位（`variants`）**：`lib/models.mjs` 已按厂商规格声明支持推理档位的模型（如 `low`、`medium`、`high`、`xhigh`、`max`），可在支持档位切换的客户端或 magpie 路由中选择。
 - **会话粘性**：通过 magpie 发起的 `/v1/messages` 请求会自动注入稳定的 `metadata.user_id`（不破坏原始 JSON 的大整数与转义），满足上游需要固定会话标识的模型（如 Claude / Fable 系列）及前缀缓存命中。
-- **协议与隐藏模型**　GPT 聊天模型走 OpenAI Responses 协议（`@ai-sdk/openai`），Claude 与其他聊天模型走 Anthropic Messages 协议（`@ai-sdk/anthropic`）。网关列出对应基础 GPT 模型时，插件会补上 `gpt-6.3-astra-low-risk`、`gpt-6.2-sol-low-risk`、`gpt-6.2-astra-low-risk`。`Fable 5.2 exp` 对应网关的 `Fable 5.2 尝鲜`，与 GPT 模型是否可用无关。刷新列表时也会保留 `~/.config/magpie/providers.json` 中该供应商 `models` 数组里的手动添加项。
+- **协议与隐藏模型**　GPT 聊天模型走 OpenAI Responses 协议（`@ai-sdk/openai`），Claude 与其他聊天模型走 Anthropic Messages 协议（`@ai-sdk/anthropic`）。网关列出对应基础 GPT 模型时，插件会补上 `gpt-6.3-astra-low-risk`、`gpt-6.2-sol-low-risk`、`gpt-6.2-astra-low-risk`。`Fable 5.2 exp` 对应网关的 `Fable 5.2 尝鲜`，与 GPT 模型是否可用无关。刷新列表时也会保留 `~/.config/magpie/providers.json` 中该供应商 `models` 数组里的手动添加项，但 `lib/models.mjs` 里已有、网关又不再列出的模型视为下线，不再提供。
 
 ### Codex 使用中文显示名的模型
 

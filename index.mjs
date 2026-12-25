@@ -139,7 +139,10 @@ export const BaiduOneAPIPlugin = async ({ client }, options) => {
           const base = id.endsWith("-低风控") ? id.slice(0, -"-低风控".length) : ""
           return base && listedIds.has(base) && !listedIds.has(id) && !builtinExtra.has(id)
         })
-        const userModels = (await readUserModels(provider?.id || PROVIDER)).map((id) => upstreamModelId(id, listedIds))
+        // a table model the gateway no longer lists is offline, though the user kept it;
+        // only ids the table doesn't know are hidden ones worth keeping
+        const known = new Set(MODELS.map(([id]) => id))
+        const userModels = (await readUserModels(provider?.id || PROVIDER)).map((id) => upstreamModelId(id, listedIds)).filter((id) => !known.has(id))
         const extraModels = [...new Set([...hiddenVariants, ...userModels])].filter((id) => !listedIds.has(id) && !builtinExtra.has(id))
         // by the exact id: squash would give "DeepSeek-V4-Flash" the rate of "DeepSeek-V4-Flash-内部"
         const rateOf = await rates
@@ -147,8 +150,9 @@ export const BaiduOneAPIPlugin = async ({ client }, options) => {
           const publicId = publicModelId(upstreamId, listedIds)
           const rate = rateOf.get(upstreamId) ?? rateOf.get(publicId)
           const existing = provider.models[publicId]
+          // a table model is rebuilt from its row: magpie hands back what an older table, or the defaults, said
           const baseModel =
-            isDecisionId(publicId) || isResponsesId(publicId) || !existing || publicId !== upstreamId || upstreamModelId(publicId) !== publicId
+            known.has(upstreamId) || isDecisionId(publicId) || isResponsesId(publicId) || !existing || publicId !== upstreamId || upstreamModelId(publicId) !== publicId
               ? providerModel(publicId, { tpl: existing ?? tpl, name, url: baseURL(), npm: NPM, upstream: upstreamId })
               : existing
           return [publicId, withSourceTag(withRate(baseModel, rate), resolveModelSource(publicId, state.modelRules, listedIds))]

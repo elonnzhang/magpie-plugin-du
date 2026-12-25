@@ -15,7 +15,7 @@ import { gatewayBase } from "../lib/quota.mjs"
 import { clientUA } from "../lib/user-agent.mjs"
 
 // the model makers' own entries first, as the table was filled; openrouter only for baidu/
-const PROVIDERS = ["anthropic", "openai", "zai", "deepseek", "moonshotai", "minimax", "xai", "google", "zai-coding-plan", "openrouter"]
+const PROVIDERS = ["anthropic", "openai", "zai", "deepseek", "moonshotai", "minimax", "xai", "google", "zai-coding-plan", "kimi-code-plan-global", "openrouter"]
 
 async function askGateway(source) {
   const du = spawnSync(process.execPath, [fileURLToPath(new URL("./du-env.mjs", import.meta.url)), "pair", source], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
