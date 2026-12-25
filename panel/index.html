@@ -15,6 +15,20 @@
     <div class="rows" id="editor" inert>
       <div class="setting-row">
         <span class="row-info">
+          <span class="row-title" id="egoLabel" data-i18n="egoTitle"></span>
+          <span class="row-desc" data-i18n-code="egoDesc"></span>
+        </span>
+        <span class="row-control">
+          <div class="seg" role="radiogroup" aria-labelledby="egoLabel" id="egoSeg">
+            <button type="button" role="radio" data-value="running" aria-checked="true" data-i18n="egoRunning"></button>
+            <button type="button" role="radio" data-value="launch" aria-checked="false" data-i18n="egoLaunch"></button>
+            <button type="button" role="radio" data-value="off" aria-checked="false" data-i18n="egoOff"></button>
+          </div>
+        </span>
+      </div>
+
+      <div class="setting-row">
+        <span class="row-info">
           <span class="row-title" id="fallbackLabel" data-i18n="fallbackTitle"></span>
           <span class="row-desc" data-i18n-code="fallbackDesc"></span>
         </span>

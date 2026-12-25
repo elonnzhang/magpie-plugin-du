@@ -24,6 +24,7 @@
       "zh": "Baidu OneAPI 的 magpie 供应商插件：使用 ducc 或 ducx 凭证并自动续期，支持多计费源与额度查询。"
     },
     "options": {
+      "egoLiteImport": "running",
       "modelSources": {
         "Claude*": "ducc",
         "Opus*": "ducc",

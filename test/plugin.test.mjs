@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { DECISION_MODELS, IMAGE_MODELS, MODELS } from "../lib/models.mjs"
 import { MODEL_HEADER, readSignerCreds, saveSignerCred } from "../lib/model-sources.mjs"
 import { SESSION_HEADER } from "../lib/message-session.mjs"
@@ -89,7 +89,7 @@ const EGO_JAR = [
   { name: "session", value: "new", domain: "oneapi.baidu-int.com", path: "/" },
   { name: "_ga", value: "x", domain: ".google.com", path: "/" },
 ]
-function fakeEgo(jar = EGO_JAR) {
+function fakeEgo(jar = EGO_JAR, { running = true } = {}) {
   const path = join(dir, "ego-browser")
   set("ego-cookies", JSON.stringify(jar))
   writeFileSync(
@@ -106,6 +106,31 @@ echo '[1 "space" closed]' >&2
   )
   chmodSync(path, 0o700)
   process.env.MAGPIE_ONEAPI_EGO = path
+  process.env.MAGPIE_ONEAPI_HOME = dir
+  if (process.platform === "win32") {
+    const sys = join(dir, "System32")
+    mkdirSync(sys, { recursive: true })
+    const tasklist = join(sys, "tasklist.exe")
+    writeFileSync(tasklist, running ? `#!/bin/sh\necho '"ego.exe","${process.pid}","Console","1","100,000 K"'\n` : "#!/bin/sh\necho 'INFO: No tasks'\n")
+    chmodSync(tasklist, 0o700)
+    process.env.SystemRoot = dir
+  } else {
+    const lock =
+      process.platform === "darwin"
+        ? join(dir, "Library", "Application Support", "Citro Labs", "ego lite", "SingletonLock")
+        : join(process.env.XDG_CONFIG_HOME || join(dir, ".config"), "Citro Labs", "ego lite", "SingletonLock")
+    rmSync(lock, { force: true })
+    if (running) {
+      mkdirSync(dirname(lock), { recursive: true })
+      symlinkSync(`test-host-${process.pid}`, lock)
+      const bin = join(dir, "ego-bin")
+      mkdirSync(bin, { recursive: true })
+      const ps = join(bin, "ps")
+      writeFileSync(ps, `#!/bin/sh\necho "/Applications/ego lite.app/Contents/MacOS/ego lite"\n`)
+      chmodSync(ps, 0o700)
+      if (!String(process.env.PATH ?? "").startsWith(`${bin}${delimiter}`)) process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`
+    }
+  }
   return path
 }
 const egoRuns = () => (existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").split("\n").filter((l) => l === "ego").length : 0)
@@ -140,7 +165,7 @@ async function plugin(options, extraInput = {}) {
 const env = {}
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "oneapi-plugin-test-"))
-  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "MAGPIE_ONEAPI_DATA_DIR", "XDG_CONFIG_HOME"]) env[k] = process.env[k]
+  for (const k of ["MAGPIE_DUCC_PATH", "MAGPIE_DUCX_PATH", "MAGPIE_GENERATE_AUTH_PATH", "MAGPIE_ONEAPI_BASE", "MAGPIE_ONEAPI_HOME", "MAGPIE_ONEAPI_BROWSER", "MAGPIE_ONEAPI_EGO", "MAGPIE_ONEAPI_DATA_DIR", "XDG_CONFIG_HOME", "PATH", "SystemRoot"]) env[k] = process.env[k]
   process.env.MAGPIE_ONEAPI_DATA_DIR = join(dir, "xdg", "magpie", "plugin", "baidu-oneapi")
   process.env.MAGPIE_DUCC_PATH = fakeDucc()
   // only ducc is faked; point ducx at nothing so sign-in doesn't run a real one
@@ -268,6 +293,20 @@ exit 1
     // no ego lite at all: the browser's failure alone
     process.env.MAGPIE_ONEAPI_EGO = join(dir, "no-ego")
     expect((await signIn(await plugin(), "__quota__")).error).not.toContain("ego lite")
+
+    // ego-browser installed, but ego lite is not running: never invoke ego-browser
+    fakeEgo(EGO_JAR, { running: false })
+    const stopped = await signIn(await plugin(), "__quota__")
+    expect(stopped.error).toContain("ego lite is not running")
+    expect(stopped).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
+    expect(egoRuns()).toBe(1)
+
+    // egoLiteImport: "off" skips ego lite even when running, and omits ego lite from errors
+    fakeEgo(EGO_JAR, { running: true })
+    const disabled = await signIn(await plugin({ egoLiteImport: "off" }), "__quota__")
+    expect(disabled.error).not.toContain("ego lite")
+    expect(disabled).toMatchObject({ type: "failed", error: expect.stringContaining("MAGPIE_ONEAPI_BROWSER") })
+    expect(egoRuns()).toBe(1)
   })
 
   test("the quota choice opens the browser when ego lite gives no cookies", async () => {
@@ -1593,6 +1632,42 @@ describe("models", () => {
       expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
       expect(egoRuns()).toBe(1)
       expect(await readCookies()).toBeNull()
+    })
+
+    test("when ego lite is not running, neither models nor usage invokes ego-browser", async () => {
+      fakeEgo(EGO_JAR, { running: false })
+      const p = await plugin()
+      await signIn(p)
+      const asks = gateway()
+      const got = await p.hooks.provider.models(await given(p), { auth: p.stored.auth })
+      expect(Object.values(got).some((m) => "rate" in m)).toBe(false)
+      expect(asks).toEqual(["/v1/models"])
+      globalThis.fetch = async () => Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } })
+      expect(await p.hooks.auth.usage(p.getAuth)).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
+      expect(egoRuns()).toBe(0)
+      expect(await readCookies()).toBeNull()
+    })
+
+    test("egoLiteImport option controls whether ego lite is skipped (off) or allowed to auto-launch (launch)", async () => {
+      // off: never invokes ego-browser even when ego lite is running
+      fakeEgo(EGO_JAR, { running: true })
+      const off = await plugin({ egoLiteImport: "off" })
+      await signIn(off)
+      gateway()
+      const gotOff = await off.hooks.provider.models(await given(off), { auth: off.stored.auth })
+      expect(Object.values(gotOff).some((m) => "rate" in m)).toBe(false)
+      globalThis.fetch = async () => Response.json({ data: { username: "u", month_quota_limit: 9000, used_quota: 1 } })
+      expect(await off.hooks.auth.usage(off.getAuth)).toMatchObject({ signIn: "kept", windows: [{ name: "本月额度已用" }] })
+      expect(egoRuns()).toBe(0)
+
+      // launch: invokes ego-browser even when ego lite is not running
+      fakeEgo(EGO_JAR, { running: false })
+      const launch = await plugin({ egoLiteImport: "launch" })
+      await signIn(launch)
+      gateway()
+      expect((await launch.hooks.provider.models(await given(launch), { auth: launch.stored.auth }))["Opus 5.5"].rate).toBe("5x")
+      expect(egoRuns()).toBe(1)
+      expect(await readCookies()).toEqual(EGO_KEPT)
     })
 
     // cookies whose UUAP sign-in lapsed: the panel answers them with the SSO's page

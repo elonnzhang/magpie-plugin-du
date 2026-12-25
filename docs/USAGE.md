@@ -171,7 +171,7 @@ curl -sS "http://127.0.0.1:<端口>/v1/systemone" \
 
 1. **本月总额度（免浏览器登录）**：只要账号 header 里带有用户名，插件直接从公开接口读取本月总额度与已用/剩余金额，开箱即用。
 2. **今日、本周及各客户端花费明细**：
-   - 用量明细和倍率都用一份 cookie 读。还没有 cookie，或 cookie 已失效时，插件会从 ego lite 导入一次（只在这两种时候会在 ego lite 里短暂开一个标签页），之后每次刷新只用 cookie。导入要求 `ego-browser` 能运行、ego lite 已登录 OneAPI，并在 `ego://flags/#allow-ego-node-cdp-cookie-reads` 打开 cookie 读取开关后重启过 ego lite。导入失败后 1 小时内不再自动试。
+   - 用量明细和倍率都用一份 cookie 读。还没有 cookie，或 cookie 已失效时，插件会从运行中的 ego lite 导入一次（ego lite 未启动时不会自动拉起；只在这两种时候会在 ego lite 里短暂开一个标签页），之后每次刷新只用 cookie。导入要求 `ego-browser` 能运行、ego lite 正在运行且已登录 OneAPI，并在 `ego://flags/#allow-ego-node-cdp-cookie-reads` 打开 cookie 读取开关后重启过 ego lite。导入失败后 1 小时内不再自动试。可在 **设置 → 插件**（或选项 `"egoLiteImport"`）中切换为 `running`（默认，仅运行时导入）、`launch`（允许自动拉起）或 `off`（关闭 ego lite 导入）。
    - 没有 ego lite，或导入不了时，运行 `magpie plugin login baidu-oneapi`，选择 `额度查询(浏览器登录)`。这一步也会先试从 ego lite 导入，导入成功就不开浏览器。
    - 在弹出的独立浏览器窗口中完成统一认证登录，检测到登录成功后窗口会自动关闭。
    - 捕获的 cookie 保存在 `~/.config/magpie/plugin/baidu-oneapi/quota-cookies.json`（权限 `0600`），所有账号共用。短期会话失效时插件会自动跟随 SSO 重定向续期；长期统一认证 cookie 过期时，插件先从 ego lite 重新导入，成功就接着用新的 cookie，用户不会察觉；导入不了时，用量卡片退回只显示本月总额度（header 里没有用户名的账号会提示重新登录「额度查询」），按同样步骤重登一次即可。

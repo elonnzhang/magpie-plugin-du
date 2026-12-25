@@ -33,6 +33,7 @@ const SOURCE_GROUPS = [
 ]
 
 const VALID_SOURCES = new Set(SOURCE_GROUPS.flatMap((g) => g.items.map((i) => i.value)))
+const EGO_MODES = new Set(["running", "launch", "off"])
 
 const MODEL_SUGGESTIONS = [
   "Claude*",
@@ -63,6 +64,11 @@ const MODEL_SUGGESTIONS = [
 const STRINGS = {
   en: {
     lead: "Route Baidu OneAPI requests to a billing `source` per model or glob (`*`). Defaults: Claude (`Claude*`, `Opus*`, `Fable*`) → `ducc`, GPT (`gpt-*`) → `ducx`, DeepSeek (`deepseek-*`) → `dush`; unmatched models use the current account's own source.",
+    egoTitle: "ego lite cookie import",
+    egoDesc: "Import OneAPI quota cookies via `ego-browser` for usage breakdown and model rates",
+    egoRunning: "Only when running",
+    egoLaunch: "Auto-launch",
+    egoOff: "Disabled",
     fallbackTitle: "When target signer is unavailable",
     fallbackDesc: "If a model targets `ducc` or `ducx` and that signer is not installed or fails to sign",
     fallbackAccount: "Fallback to account",
@@ -89,6 +95,11 @@ const STRINGS = {
   },
   zh: {
     lead: "按模型 ID 或通配符（`*`）为 Baidu OneAPI 指定计费 `source`。默认 Claude 系列（`Claude*`、`Opus*`、`Fable*`）走 `ducc`，GPT 系列（`gpt-*`）走 `ducx`，DeepSeek 系列（`deepseek-*`）走 `dush`；未命中的模型沿用当前账号计费源。",
+    egoTitle: "ego lite 导入 Cookie",
+    egoDesc: "通过 `ego-browser` 导入 OneAPI 登录态以查看用量明细与模型倍率",
+    egoRunning: "仅运行时",
+    egoLaunch: "允许拉起",
+    egoOff: "关闭",
     fallbackTitle: "目标签名方不可用时",
     fallbackDesc: "例如规则指向 `ducx` 或 `ducc`，但本机未安装或签发失败时的处理方式",
     fallbackAccount: "回退账号原源",
@@ -115,6 +126,11 @@ const STRINGS = {
   },
   "zh-TW": {
     lead: "依模型 ID 或萬用字元（`*`）為 Baidu OneAPI 指定計費 `source`。預設 Claude 系列（`Claude*`、`Opus*`、`Fable*`）走 `ducc`，GPT 系列（`gpt-*`）走 `ducx`，DeepSeek 系列（`deepseek-*`）走 `dush`；未命中的模型沿用目前帳號計費源。",
+    egoTitle: "ego lite 匯入 Cookie",
+    egoDesc: "透過 `ego-browser` 匯入 OneAPI 登入狀態以檢視用量明細與模型倍率",
+    egoRunning: "僅執行時",
+    egoLaunch: "允許啟動",
+    egoOff: "關閉",
     fallbackTitle: "目標簽署方無法使用時",
     fallbackDesc: "例如規則指向 `ducx` 或 `ducc`，但本機未安裝或簽署失敗時的處理方式",
     fallbackAccount: "退回帳號原源",
@@ -143,6 +159,7 @@ const STRINGS = {
 
 let langKey = "en"
 let currentFallback = "account"
+let currentEgoLite = "running"
 let extraOptions = {}
 let baselineSnapshot = ""
 let statusState = "idle"
@@ -253,6 +270,14 @@ function setFallback(mode) {
   }
 }
 
+function setEgoLite(mode) {
+  const normalized = typeof mode === "string" ? mode.trim().toLowerCase() : ""
+  currentEgoLite = EGO_MODES.has(normalized) ? normalized : "running"
+  for (const btn of document.querySelectorAll("#egoSeg button")) {
+    btn.setAttribute("aria-checked", String(btn.dataset.value === currentEgoLite))
+  }
+}
+
 function syncEmptyNote() {
   const list = document.getElementById("rulesList")
   document.getElementById("emptyNote").hidden = list.children.length > 0
@@ -309,6 +334,7 @@ function readRows() {
 
 function snapshot() {
   return JSON.stringify({
+    egoLite: currentEgoLite,
     fallback: currentFallback,
     rows: readRows().map(({ pattern, source }) => [pattern, source]),
   })
@@ -328,11 +354,12 @@ function updateDirtyState() {
 
 function fillForm(opts) {
   const raw = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {}
-  const { modelSources, modelSourceRules, modelSourceFallback, ...rest } = raw
+  const { modelSources, modelSourceRules, modelSourceFallback, egoLiteImport, ...rest } = raw
   extraOptions = rest
   const rules = modelSourceRules ?? modelSources ?? DEFAULT_MODEL_SOURCES
   const sourceMap = Array.isArray(rules) ? rules.map((rule) => [rule?.pattern, rule?.source]) : Object.entries(rules)
   setFallback(modelSourceFallback)
+  setEgoLite(egoLiteImport)
 
   const list = document.getElementById("rulesList")
   list.textContent = ""
@@ -365,7 +392,7 @@ function buildPayload() {
     }
     seen.add(lower)
   }
-  const payload = { ...extraOptions, modelSourceRules: rows.map(({ pattern, source }) => ({ pattern, source: source || null })) }
+  const payload = { ...extraOptions, egoLiteImport: currentEgoLite, modelSourceRules: rows.map(({ pattern, source }) => ({ pattern, source: source || null })) }
   if (currentFallback === "error") payload.modelSourceFallback = "error"
   return { payload }
 }
@@ -404,22 +431,26 @@ function buildPayload() {
   retryBtn.addEventListener("click", load)
   await load()
 
-  const segBtns = [...document.querySelectorAll("#fallbackSeg button")]
-  for (const btn of segBtns) {
-    btn.addEventListener("click", () => {
-      setFallback(btn.dataset.value)
-      updateDirtyState()
-    })
-    btn.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
-      event.preventDefault()
-      const idx = segBtns.indexOf(btn)
-      const nextBtn = segBtns[(idx + (event.key === "ArrowRight" ? 1 : segBtns.length - 1)) % segBtns.length]
-      setFallback(nextBtn.dataset.value)
-      updateDirtyState()
-      nextBtn.focus()
-    })
+  const bindSeg = (selector, set) => {
+    const segBtns = [...document.querySelectorAll(selector)]
+    for (const btn of segBtns) {
+      btn.addEventListener("click", () => {
+        set(btn.dataset.value)
+        updateDirtyState()
+      })
+      btn.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+        event.preventDefault()
+        const idx = segBtns.indexOf(btn)
+        const nextBtn = segBtns[(idx + (event.key === "ArrowRight" ? 1 : segBtns.length - 1)) % segBtns.length]
+        set(nextBtn.dataset.value)
+        updateDirtyState()
+        nextBtn.focus()
+      })
+    }
   }
+  bindSeg("#egoSeg button", setEgoLite)
+  bindSeg("#fallbackSeg button", setFallback)
 
   document.getElementById("addBtn").addEventListener("click", () => {
     const list = document.getElementById("rulesList")
@@ -436,6 +467,7 @@ function buildPayload() {
     for (const [pattern, source] of Object.entries(DEFAULT_MODEL_SOURCES)) {
       list.appendChild(createRuleRow(pattern, source))
     }
+    setEgoLite("running")
     setFallback("account")
     syncEmptyNote()
     updateDirtyState()
